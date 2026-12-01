@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>轻待办 · 窗口原型</title>
+<link rel="icon" href="../assets/app.ico">
+<style>
+:root {
+  font-family: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  color: #292927;
+  color-scheme: light;
+  --sidebar-width: 244px;
+  --side-pad: 28px;
+  --right-pad: 28px;
+  --paper: #fcfcfa;
+  --rail: #f3f2ef;
+  --muted: #666660;
+  --edge: #e4e3dd;
+  --focus: #53675a;
+}
+* { box-sizing: border-box }
+html, body { margin: 0; width: 100%; height: 100%; overflow: hidden }
+button, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+[hidden] { display: none !important; }
+svg.i { width: 22px; height: 22px; display: inline-block; flex: none; fill: none; stroke: currentColor; stroke-width: 1.55; stroke-linecap: round; stroke-linejoin: round; }
+.sheet { height: 100vh; height: 100dvh; }
+.workspace { position: relative; display: grid; height: 100%; min-height: 0; grid-template-columns: var(--sidebar-width) minmax(0, 1fr); }
+.window-bar { flex: none; display: flex; align-items: center; justify-content: space-between; height: 42px; margin: 0 calc(0px - var(--right-pad)) 6px 0; user-select: none; }
+.window-glyphs { flex: none; display: flex; align-self: flex-start; margin-left: auto; color: #242424; }
+.window-glyphs span { display: grid; place-items: center; width: 46px; height: 32px; font: 10px/1 "Segoe Fluent Icons", "Segoe MDL2 Assets"; cursor: default; }
+.window-glyphs span:hover { background: rgb(0 0 0 / 6%); }
+.window-glyphs span:active { background: rgb(0 0 0 / 9%); }
+.window-glyphs .caption-close:hover { background: #c42b1c; color: #fff; }
+.window-glyphs .caption-close:active { background: #b52618; color: #fff; }
+.nav { display: flex; flex-direction: column; min-height: 0; padding: 10px 11px 15px; background: var(--rail); border-right: 1px solid var(--edge); z-index: 3; }
+.nav-close { display: none; }
+.search { display: flex; align-items: center; gap: 10px; min-height: 38px; border: 1px solid #ddddd6; border-radius: 5px; background: var(--paper); margin: 0 6px 17px; padding: 0 12px; font-size: 14px; color: var(--muted); }
+.search .i { width: 17px; height: 17px; }
+.navrow { position: relative; display: flex; align-items: center; gap: 14px; min-height: 42px; padding: 4px 14px; color: #393936; font-size: 15px; border-radius: 5px; }
+button.navrow { background: transparent; border: 0; font-family: inherit; text-align: left; }
+button.navrow:hover { background: #eae9e4; }
+.navrow .i { width: 19px; height: 19px; color: var(--muted); }
+.navrow.sel { color: #46534a; background: #e5e8e1; font-weight: 500; }
+.navrow.sel .i { color: var(--focus); }
+.navrow.sel::before { content: ""; position: absolute; width: 2px; height: 13px; border-radius: 2px; background: var(--focus); left: 0; }
+.list-line { display:flex; align-items:center; gap:3px; }
+.list-line .navrow { flex:1; }
+.list-line .more { width:32px; }
+.nav-separator { border: 0; border-top: 1px solid var(--edge); margin: 15px 6px; }
+.nav-footer { margin-top: auto; font-weight: 500; }
+.scrim { display:none; }
+main { position: relative; isolation: isolate; display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 0 var(--right-pad) 20px var(--side-pad); background: var(--paper); }
+.menu { display:none; }
+.task-zone { display:flex; flex-direction:column; gap:5px; flex:1; min-height:0; overflow:auto; margin-bottom:8px; }
+.task { flex:none; display:grid; grid-template-columns:25px minmax(0,1fr) 25px 25px; align-items:center; gap:8px; border:1px solid var(--edge); border-radius:6px; padding:4px 10px; min-height:48px; background:#fff; }
+.task.with-source { min-height:60px; }
+.check { display: flex; justify-content: center; align-items: center; height: 28px; }
+.check::before { content: ""; display: block; width: 18px; height: 18px; border-radius: 50%; border: 1.5px solid #767670; }
+.copy { min-width: 0; }
+.task-title { width: 100%; border: 0; background: transparent; color: #292927; padding: 0; margin: 0; height: 27px; line-height: 27px; font-size: 16px; border-radius: 2px; caret-color: var(--focus); }
+.task-title:focus-visible { outline: 1px solid var(--focus); outline-offset: 2px; }
+.source { color: var(--muted); font-size: 12px; line-height: 18px; margin: 1px 0 0; }
+.star,.more { display:flex; align-items:center; justify-content:center; height:28px; color:#666660; }
+.star.marked .i { fill:#53675a; stroke:#53675a; }
+.more .i { width:18px; }
+.star .i { width: 20px; height: 20px; }
+.composer { flex:none; display:flex; align-items:center; gap:10px; min-height:42px; padding:0 12px; border:1px solid #dcdcd5; border-radius:5px; background:#fff; color:#54544e; }
+.composer .i { width: 22px; height: 22px; }
+.composer span { font-size: 15px; }
+.empty-message { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; padding-bottom: 38px; text-align: center; }
+.empty-message strong { font-weight: 500; font-size: 20px; }
+.empty-message p { font-size: 14px; margin: 8px 0 0; color: var(--muted); }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+.sr { position:absolute; width:1px; height:1px; margin:-1px; overflow:hidden; clip-path: inset(50%); white-space: nowrap; }
+@media (max-width: 720px) {
+  :root { --side-pad:clamp(16px,4.45vw,25px); --right-pad:var(--side-pad); }
+  .workspace { display: block; }
+  main { height:100%; }
+  .window-bar { height: 46px; }
+  .menu, .nav-close { display: grid; place-items: center; width: 36px; height: 36px; border: 0; background: transparent; border-radius: 5px; padding: 6px; }
+  .menu { flex: none; margin-left: -3px; color: #51514d; }
+  .menu:hover, .menu:focus-visible { background: #eeeee9; }
+  .menu .i, .nav-close .i { width: 24px; height: 24px; }
+  .nav { display:none; position:absolute; inset:0 auto 0 0; width:min(274px, calc(100% - 118px)); padding-top: 5px; }
+  .nav-close { margin: 0 0 18px 10px; color: #51514d; }
+  .nav-close:hover { background: #eae9e4; }
+  .workspace.menu-open .nav { display: flex; }
+  .workspace.menu-open .scrim { display: block; position: absolute; inset: 0; z-index: 2; border: 0; border-radius: 0; padding: 0; background: rgb(38 38 35 / 16%); }
+}
+@media (max-height: 480px) {
+  main { padding-bottom: 12px; }
+  .window-bar { height: 36px; margin-bottom: 3px; }
+  .task-zone { overflow-y:auto; }
+  .nav { overflow-y: auto; }
+  .composer { min-height: 42px; margin-top: 8px; }
+}
+</style>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true" style="position:absolute">
+  <symbol id="menu" viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></symbol>
+  <symbol id="more" viewBox="0 0 24 24"><g fill="currentColor" stroke="none"><circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/></g></symbol>
+  <symbol id="star" viewBox="0 0 24 24"><path d="m12 2.8 2.8 5.8 6.5.9-4.7 4.5 1.2 6.5-5.8-3.1-5.8 3.1L7.3 14 2.7 9.5l6.5-.9Z"/></symbol>
+  <symbol id="tasks" viewBox="0 0 24 24"><path d="m3 11 9-8 9 8m-15-1v10h4v-6h4v6h4V10"/></symbol>
+  <symbol id="search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.4"/><path d="m15 15 5 5"/></symbol>
+  <symbol id="plus" viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></symbol>
+  <symbol id="list" viewBox="0 0 24 24"><path d="M8 6h12M8 12h12M8 18h12M4 6h.1M4 12h.1M4 18h.1"/></symbol>
+</svg>
+<div class="sheet">
+  <div class="workspace" id="workspace">
+    <aside class="nav" id="nav" aria-label="列表导航">
+      <button class="nav-close" type="button" aria-label="收起导航"><svg class="i" aria-hidden="true"><use href="#menu"/></svg></button>
+      <div class="search"><svg class="i" aria-hidden="true"><use href="#search"/></svg>搜索任务</div>
+      <button type="button" class="navrow sel" data-view="inbox" aria-current="page"><svg class="i" aria-hidden="true"><use href="#tasks"/></svg>任务</button>
+      <button type="button" class="navrow" data-view="important"><svg class="i star-icon" aria-hidden="true"><use href="#star"/></svg>重要</button>
+      <hr class="nav-separator">
+      <div class="list-line"><button type="button" class="navrow" data-view="personal"><svg class="i" aria-hidden="true"><use href="#list"/></svg>生活</button><span class="more" role="img" aria-label="生活列表选项"><svg class="i" aria-hidden="true"><use href="#more"/></svg></span></div>
+      <div class="nav-footer navrow"><svg class="i" aria-hidden="true"><use href="#plus"/></svg>新建列表</div>
+    </aside>
+    <button class="scrim" type="button" tabindex="-1" aria-label="收起导航"></button>
+    <main id="listview">
+      <div class="window-bar">
+        <button class="menu" type="button" aria-expanded="false" aria-controls="nav" aria-label="打开导航"><svg class="i" aria-hidden="true"><use href="#menu"/></svg></button>
+        <div class="window-glyphs" aria-hidden="true"><span>&#xE921;</span><span>&#xE922;</span><span class="caption-close">&#xE8BB;</span></div>
+      </div>
+      <section class="task-zone" aria-label="任务列表">
+        <template id="task-template"><div class="task">
+          <span class="check" role="img" aria-label="未完成"></span>
+          <div class="copy"><input class="task-title" aria-label="任务标题，点此编辑" autocomplete="off" spellcheck="false"><p class="source" hidden></p></div>
+          <span class="star" role="img" aria-label="未标记为重要"><svg class="i" aria-hidden="true"><use href="#star"/></svg></span>
+          <span class="more" role="img" aria-label="更多操作"><svg class="i" aria-hidden="true"><use href="#more"/></svg></span>
+        </div></template>
+        <div class="empty-message" hidden><strong>这个列表还没有任务</strong><p>从下方添加第一项任务。</p></div>
+      </section>
+      <div class="composer" aria-label="添加任务入口示意"><svg class="i" aria-hidden="true"><use href="#plus"/></svg><span>添加任务</span></div>
+    </main>
+  </div>
+</div>
+<script>
+  const workspace = document.querySelector("#workspace");
+  const openMenu = document.querySelector(".menu");
+  const closeMenu = document.querySelector(".nav-close");
+  const scrim = document.querySelector(".scrim");
+  const listview = document.querySelector("#listview");
+  const narrow = window.matchMedia("(max-width: 720px)");
+  function showMenu(open) {
+    workspace.classList.toggle("menu-open", open);
+    openMenu.setAttribute("aria-expanded", String(open));
+    listview.inert = open;
+    if (open) closeMenu.focus();
+    else if (narrow.matches) openMenu.focus();
+  }
+  openMenu.addEventListener("click", () => showMenu(true));
+  closeMenu.addEventListener("click", () => showMenu(false));
+  scrim.addEventListener("click", () => showMenu(false));
+  document.addEventListener("keydown", event => {
+    if (event.key === "Escape" && workspace.classList.contains("menu-open")) showMenu(false);
+  });
+  narrow.addEventListener("change", () => {
+    if (workspace.classList.contains("menu-open")) showMenu(false);
+  });
+  const lists = {inbox:"任务", important:"重要", personal:"生活"};
+  const tasks = new URLSearchParams(location.search).get("empty") === "1" ? [] : [
+    {title:"归还借来的书", list:"inbox", starred:false},
+    {title:"给自行车预约保养", list:"inbox", starred:true},
+    {title:"取回洗好的外套", list:"personal", starred:false}
+  ];
+  const navLinks = document.querySelectorAll("[data-view]");
+  const placeholder = document.querySelector(".empty-message");
+  function preview(view) {
+    const visible = tasks.filter(task => view === "important" ? task.starred : task.list === view);
+    openMenu.title = "当前列表：" + lists[view];
+    document.querySelector(".task-zone").setAttribute("aria-label", lists[view]);
+    document.querySelectorAll(".task-zone > .task").forEach(row => row.remove());
+    for (const task of visible) {
+      const row = document.querySelector("#task-template").content.firstElementChild.cloneNode(true);
+      const input = row.querySelector(".task-title");
+      input.value = task.title;
+      input.addEventListener("blur", () => { task.title = input.value.trim() || task.title; input.value = task.title; });
+      input.addEventListener("keydown", event => {
+        if (event.isComposing || !["Enter","Escape"].includes(event.key)) return;
+        if (event.key === "Escape") input.value = task.title;
+        input.blur();
+      });
+      row.querySelector(".star").classList.toggle("marked", task.starred);
+      row.querySelector(".star").setAttribute("aria-label",task.starred ? "已标记为重要" : "未标记为重要");
+      const source = row.querySelector(".source");
+      source.textContent = lists[task.list];
+      source.hidden = view !== "important";
+      row.classList.toggle("with-source",!source.hidden);
+      placeholder.before(row);
+    }
+    placeholder.hidden = visible.length > 0;
+    placeholder.querySelector("strong").textContent = view === "important" ? "还没有重要任务" : "这个列表还没有任务";
+    placeholder.querySelector("p").textContent = view === "important" ? "标为重要的任务会显示在这里。" : "从下方添加第一项任务。";
+    navLinks.forEach(link => {
+      const current = link.dataset.view === view;
+      link.classList.toggle("sel", current);
+      if (current) link.setAttribute("aria-current", "page");
+      else link.removeAttribute("aria-current");
+    });
+  }
+  navLinks.forEach(link => link.addEventListener("click", () => {
+    preview(link.dataset.view);
+    if (workspace.classList.contains("menu-open")) showMenu(false);
+  }));
+  preview("inbox");
+</script>
+</body></html>

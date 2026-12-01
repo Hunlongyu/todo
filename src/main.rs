@@ -1,0 +1,58 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod model;
+mod platform;
+mod ui;
+#[cfg(test)]
+mod ui_tests;
+
+use cpui::{Appearance, Locale, Options};
+use std::error::Error;
+use std::io;
+
+fn run() -> Result<(), Box<dyn Error>> {
+    let Some(_instance) = platform::single_instance()? else {
+        return Ok(());
+    };
+    let directory = model::default_data_dir()?;
+    let store = model::Store::open(&directory).map_err(|err| {
+        io::Error::other(format!(
+            "无法读取本地任务。\n{}\n\n{err}",
+            directory.display()
+        ))
+    })?;
+    let options = Options::new(ui::WINDOW_TITLE)
+        .size(960, 680)
+        .min_size(320, 320)
+        .appearance(Appearance::Light)
+        .theme(ui::theme())
+        .locale(Locale::zh_cn());
+    cpui::run(options, ui::TodoApp::new(store))?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn report_startup_error(error: &dyn Error) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+    let message: Vec<u16> = error.to_string().encode_utf16().chain(Some(0)).collect();
+    // Both strings remain alive until the dialog returns.
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            message.as_ptr(),
+            windows_sys::w!("轻待办"),
+            MB_OK | MB_ICONERROR,
+        )
+    };
+}
+
+fn main() -> std::process::ExitCode {
+    if let Err(error) = run() {
+        #[cfg(windows)]
+        report_startup_error(error.as_ref());
+        #[cfg(not(windows))]
+        eprintln!("{error}");
+        return std::process::ExitCode::FAILURE;
+    }
+    std::process::ExitCode::SUCCESS
+}

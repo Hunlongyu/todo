@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="title">
+  <title id="title">轻待办</title>
+  <defs>
+    <clipPath id="ribbon">
+      <path d="M16 129 40 99q4-6 10-1l40 40 87-105q5-7 13-5l42 14q10 3 4 11L111 223q-6 9-14 2l-80-81q-8-7-1-15Z"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#ribbon)">
+    <path fill="#d76d45" d="M0 0h256v256H0z"/>
+    <path fill="#b75337" d="M0 72h62l28 66-21 62H0z"/>
+  </g>
+</svg>
