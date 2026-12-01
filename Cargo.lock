@@ -1602,16 +1602,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "qing-todo"
-version = "0.1.0"
-dependencies = [
- "cpui",
- "serde",
- "serde_json",
- "windows-sys 0.59.0",
-]
-
-[[package]]
 name = "quick-xml"
 version = "0.41.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2080,6 +2070,16 @@ dependencies = [
  "libloading",
  "pkg-config",
  "tracing",
+]
+
+[[package]]
+name = "todo"
+version = "0.1.0"
+dependencies = [
+ "cpui",
+ "serde",
+ "serde_json",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

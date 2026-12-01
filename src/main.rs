@@ -40,7 +40,7 @@ fn report_startup_error(error: &dyn Error) {
         MessageBoxW(
             std::ptr::null_mut(),
             message.as_ptr(),
-            windows_sys::w!("轻待办"),
+            windows_sys::w!("todo"),
             MB_OK | MB_ICONERROR,
         )
     };

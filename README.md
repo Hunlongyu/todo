@@ -1,10 +1,10 @@
-# <img src="assets/logo.png" width="36" height="36" alt=""> 轻待办
+# <img src="assets/logo.png" width="36" height="36" alt=""> todo
 
-轻待办是一款 Windows 本地离线待办工具，使用 Rust 和 [CPUI](https://github.com/DEEIX-AI/cpui) 构建。打开就是任务列表，在底部写下一件事，按 `Enter` 即可添加。
+todo 是一款 Windows 本地离线待办工具，使用 Rust 和 [CPUI](https://github.com/DEEIX-AI/cpui) 构建。打开就是任务列表，在底部写下一件事，按 `Enter` 即可添加。
 
-**[下载 Windows x64 单文件版](https://github.com/Hunlongyu/qing-todo/releases/latest/download/qing-todo-windows-x64.exe)** · [查看版本和 SHA-256 校验文件](https://github.com/Hunlongyu/qing-todo/releases/latest)
+**[下载 Windows x64 单文件版](https://github.com/Hunlongyu/todo/releases/latest/download/todo.exe)** · [查看版本和 SHA-256 校验文件](https://github.com/Hunlongyu/todo/releases/latest)
 
-下载后双击 `qing-todo-windows-x64.exe` 即可运行，免安装。
+下载后双击 `todo.exe` 即可运行，免安装。
 
 ## 界面预览
 
@@ -21,7 +21,7 @@
 - 创建列表来归类任务。通过任务的「⋯」菜单可移动或删除任务。
 - 按标题搜索所有列表，点击搜索结果即可跳转到任务所在的列表。
 
-任务和列表自动保存在 `%LOCALAPPDATA%\QingTodo\tasks.json`。备份时复制这个文件即可。若需更换存储位置，可在启动前将环境变量 `QINGTODO_DATA_DIR` 设为目标目录。
+任务和列表自动保存在 `%LOCALAPPDATA%\QingTodo\tasks.json`。备份时复制这个文件即可。若需更换存储位置，可在启动前设置环境变量 `TODO_DATA_DIR`。旧版设置的 `QINGTODO_DATA_DIR` 仍然有效，两者同时设置时优先使用 `TODO_DATA_DIR`。
 
 ## 从源码构建
 
@@ -32,7 +32,7 @@ cargo test --locked --target x86_64-pc-windows-msvc
 cargo build --release --locked --target x86_64-pc-windows-msvc
 ```
 
-可执行文件位于 `target\x86_64-pc-windows-msvc\release\qing-todo.exe`。
+可执行文件位于 `target\x86_64-pc-windows-msvc\release\todo.exe`。
 
 ## 发布
 

@@ -1,10 +1,10 @@
 [package]
-name = "qing-todo"
+name = "todo"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"
 publish = false
-description = "轻待办 · Windows 本地离线任务列表"
+description = "todo · Windows 本地离线任务列表"
 
 [dependencies]
 cpui = { version = "=0.1.2", default-features = false }

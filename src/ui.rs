@@ -8,7 +8,7 @@ use crate::platform;
 mod dialogs;
 mod tasks;
 
-pub const WINDOW_TITLE: &str = "轻待办";
+pub const WINDOW_TITLE: &str = env!("CARGO_PKG_NAME");
 const NAV: &str = "navigation";
 const DIALOG: &str = "edit-dialog";
 const RAIL: Color = Color::hex(0xf3f2ef);

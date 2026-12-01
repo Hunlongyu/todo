@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>轻待办 · 功能与原型</title>
+<title>todo · 功能与原型</title>
 <link rel="icon" href="../assets/app.ico">
 <style>
   :root {color-scheme:light; --paper:#fcfcfa; --ink:#282927; --muted:#60615d; --line:#deded8; --surface:#f4f4f0; --accent:#54685c}
@@ -71,12 +71,12 @@
 </head>
 <body>
 <header class="mast"><div class="mast-inner">
-  <span class="brand"><img class="mark" src="../assets/logo.svg" alt="">轻待办</span>
+  <span class="brand"><img class="mark" src="../assets/logo.svg" alt="">todo</span>
   <nav aria-label="评审内容"><a href="#prototypes">窗口原型</a><a id="open-scope" href="#scope">功能取舍</a></nav>
 </div></header>
 <main>
   <section id="prototypes" aria-labelledby="proto-title">
-    <div class="preview-heading"><h1 id="proto-title">轻待办窗口原型</h1><a class="open-demo" href="窗口原型.html">打开可调宽度的原型</a></div>
+    <div class="preview-heading"><h1 id="proto-title">todo 窗口原型</h1><a class="open-demo" href="窗口原型.html">打开可调宽度的原型</a></div>
     <p class="intro">为 Windows 单机设计，任务自动保存在本机，完全离线可用。每条任务只保留标题、完成状态、所属列表和星标。</p>
     <div class="states" id="states" role="group" aria-label="选择原型预览"></div>
     <figure><div class="preview-frame"><a id="full" aria-label="打开当前原型原图" target="_blank" rel="noopener"><img id="screen" decoding="async" alt=""></a></div><figcaption id="caption"></figcaption></figure>
@@ -189,7 +189,7 @@
   function selectState(index) {
     const [name, file, caption] = states[index];
     $('screen').src = file;
-    $('screen').alt = '轻待办 · ' + name + '。' + caption;
+    $('screen').alt = 'todo · ' + name + '。' + caption;
     $('full').href = file;
     $('full').classList.toggle('narrow', index === 1);
     $('caption').textContent = caption;

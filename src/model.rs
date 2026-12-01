@@ -175,7 +175,11 @@ impl Data {
 }
 
 pub fn default_data_dir() -> io::Result<PathBuf> {
-    if let Some(dir) = env::var_os("QINGTODO_DATA_DIR").filter(|dir| !dir.is_empty()) {
+    if let Some(dir) = ["TODO_DATA_DIR", "QINGTODO_DATA_DIR"]
+        .into_iter()
+        .filter_map(env::var_os)
+        .find(|dir| !dir.is_empty())
+    {
         return Ok(dir.into());
     }
     env::var_os("LOCALAPPDATA")
@@ -425,7 +429,7 @@ mod tests {
                 .unwrap()
                 .as_nanos();
             let path = env::temp_dir().join(format!(
-                "qing-todo-test-{}-{nonce}-{sequence}",
+                "todo-test-{}-{nonce}-{sequence}",
                 std::process::id()
             ));
             fs::create_dir(&path).unwrap();

@@ -13,7 +13,7 @@ struct Screen {
 impl Screen {
     fn new(width: f32, test: &str) -> Self {
         let directory = std::env::temp_dir().join(format!(
-            "qing-todo-ui-{test}-{}-{}",
+            "todo-ui-{test}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
