@@ -7,6 +7,9 @@ use crate::platform;
 
 mod dialogs;
 mod tasks;
+mod updates;
+
+use updates::UpdatePanel;
 
 pub const WINDOW_TITLE: &str = env!("CARGO_PKG_NAME");
 const NAV: &str = "navigation";
@@ -69,6 +72,7 @@ struct Screen {
     prompt: Option<Prompt>,
     form_value: String,
     error: Option<String>,
+    updates: UpdatePanel,
     actions: Vec<Action>,
 }
 
@@ -86,6 +90,7 @@ impl Default for Screen {
             prompt: None,
             form_value: String::new(),
             error: None,
+            updates: UpdatePanel::default(),
             actions: Vec::new(),
         }
     }
@@ -111,6 +116,7 @@ enum Action {
     Prompt(Prompt),
     Confirm,
     Move(u64, u64),
+    OpenUpdates,
 }
 
 fn icon_button(ui: &mut Ui<'_>, icon: Icon, label: &str) -> Response {
@@ -135,6 +141,7 @@ impl App for TodoApp {
     }
 
     fn ui(&mut self, ui: &mut Ui<'_>) {
+        self.screen.updates.poll(ui);
         let (width, height) = ui.window_size();
         let narrow = width <= 720.0;
         let bar = if height <= 480.0 {
@@ -151,7 +158,9 @@ impl App for TodoApp {
             WINDOW_TITLE,
             if narrow { 64.0 } else { 244.0 },
             bar,
-            ui.is_dialog_open(NAV) || ui.is_dialog_open(DIALOG),
+            ui.is_dialog_open(NAV)
+                || ui.is_dialog_open(DIALOG)
+                || ui.is_dialog_open(updates::DIALOG_ID),
         );
         let screen = &mut self.screen;
         let store = &self.store;
@@ -192,6 +201,7 @@ impl App for TodoApp {
                 });
         }
         screen.dialog(ui, store);
+        screen.updates.dialog(ui);
         let actions = std::mem::take(&mut screen.actions);
         for action in actions {
             if let Err(error) = screen.apply(action, &mut self.store, ui) {
@@ -275,9 +285,18 @@ impl Screen {
                 });
             }
         });
-        if ui.button("新建列表").icon(Icon::Plus).ghost().clicked() {
-            self.actions.push(Action::Prompt(Prompt::NewList));
-        }
+        ui.row()
+            .w_fill()
+            .items_center()
+            .justify_between()
+            .children(|ui| {
+                if ui.button("新建列表").icon(Icon::Plus).ghost().clicked() {
+                    self.actions.push(Action::Prompt(Prompt::NewList));
+                }
+                if ui.button("检查更新").small().ghost().clicked() {
+                    self.actions.push(Action::OpenUpdates);
+                }
+            });
     }
 
     fn nav_item(&mut self, ui: &mut Ui<'_>, dest: View, label: &str, icon: Icon) -> Response {
@@ -331,6 +350,7 @@ impl Screen {
         if self.prompt.is_none() {
             self.show_error(ui);
         }
+        self.updates.notice(ui);
         ui.column().h(8);
         ui.key("quick-add", |ui| {
             let field = ui
@@ -454,6 +474,10 @@ impl Screen {
                 ui.open_dialog(DIALOG);
             }
             Action::Confirm => self.confirm_dialog(ui, store)?,
+            Action::OpenUpdates => {
+                ui.close_dialog(NAV);
+                self.updates.open(ui);
+            }
             Action::Move(task, list) => {
                 store.move_task(task, list)?;
                 ui.close_dialog(DIALOG);

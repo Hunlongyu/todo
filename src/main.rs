@@ -5,6 +5,9 @@ mod platform;
 mod ui;
 #[cfg(test)]
 mod ui_tests;
+mod update;
+mod update_http;
+mod update_install;
 
 use cpui::{Appearance, Locale, Options};
 use std::error::Error;

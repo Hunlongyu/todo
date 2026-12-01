@@ -23,6 +23,12 @@ todo 是一款 Windows 本地离线待办工具，使用 Rust 和 [CPUI](https:/
 
 任务和列表自动保存在 `%LOCALAPPDATA%\QingTodo\tasks.json`。备份时复制这个文件即可。若需更换存储位置，可在启动前设置环境变量 `TODO_DATA_DIR`。旧版设置的 `QINGTODO_DATA_DIR` 仍然有效，两者同时设置时优先使用 `TODO_DATA_DIR`。
 
+## 软件更新
+
+Windows x64 版默认在启动后于后台检查 GitHub Releases。发现新版本时，程序会下载 EXE，核对文件大小和 SHA-256 后安装，下次打开时生效。离线时仍可正常使用任务列表。
+
+点击列表导航底部的「检查更新」，可以手动检查版本，也可以关闭自动更新。使用 v0.1.0 的用户第一次升级需要退出程序，下载新版 `todo.exe` 覆盖原文件。[下载最新版](https://github.com/Hunlongyu/todo/releases/latest/download/todo.exe)
+
 ## 从源码构建
 
 在 Windows x64 上安装 Rust 稳定版（1.89 或更高版本），以及 Visual Studio Build Tools 的「使用 C++ 的桌面开发」工作负载和 Windows SDK。在项目根目录运行以下命令。
@@ -36,4 +42,4 @@ cargo build --release --locked --target x86_64-pc-windows-msvc
 
 ## 发布
 
-GitHub Actions 会在 `main` 分支推送及拉取请求时测试并构建 Windows x64 版本。发布新版本时，更新 `Cargo.toml` 和 `Cargo.lock` 中的项目版本，提交后推送同版本的标签（例如 `v0.1.0`）。工作流会创建 GitHub Release，上传 EXE 和 `SHA256SUMS.txt`。
+GitHub Actions 会在 `main` 分支推送及拉取请求时测试并构建 Windows x64 版本。发布新版本时，更新 `Cargo.toml` 和 `Cargo.lock` 中的项目版本，提交后推送同版本的标签（例如 `v0.1.1`）。工作流会创建 GitHub Release，上传 `todo.exe`、`SHA256SUMS.txt` 和供客户端检查版本的 `update.json`。

@@ -24,14 +24,15 @@ jobs:
       - name: Select stable Rust
         run: rustup toolchain install stable --profile minimal --target x86_64-pc-windows-msvc --no-self-update
 
-      - name: Check release tag against Cargo.toml
-        if: github.ref_type == 'tag'
+      - name: Read package version
         run: |
           $project = cargo +stable metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
           $version = ($project.packages | Where-Object name -eq 'todo').version
-          if (!$version -or $env:GITHUB_REF_NAME -cne "v$version") {
+          if (!$version) { throw 'Missing todo package version' }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne "v$version") {
             throw "Expected tag v$version, got $env:GITHUB_REF_NAME"
           }
+          "TODO_VERSION=$version" >> $env:GITHUB_ENV
 
       - name: Test
         run: cargo +stable test --locked
@@ -39,13 +40,18 @@ jobs:
       - name: Build Release
         run: cargo +stable build --locked --release
 
-      - name: Package executable and checksum
+      - name: Package executable, checksum and update manifest
         run: |
           New-Item -ItemType Directory -Path package | Out-Null
           $asset = 'todo.exe'
           Copy-Item "target/$env:CARGO_BUILD_TARGET/release/todo.exe" "package/$asset"
           $hash = (Get-FileHash "package/$asset" -Algorithm SHA256).Hash.ToLowerInvariant()
           [IO.File]::WriteAllText("$PWD/package/SHA256SUMS.txt", "$hash  $asset`n", [Text.Encoding]::ASCII)
+          [ordered]@{
+            version = $env:TODO_VERSION
+            size = (Get-Item "package/$asset").Length
+            sha256 = $hash
+          } | ConvertTo-Json | Set-Content package/update.json -Encoding utf8NoBOM
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -66,21 +72,25 @@ jobs:
         with:
           name: todo-windows-x64
 
-      - name: Verify checksum and publish
+      - name: Verify update manifest and publish
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          sha256sum --check SHA256SUMS.txt
           tag="$GITHUB_REF_NAME"
-          assets=(todo.exe SHA256SUMS.txt)
+          assets=(todo.exe SHA256SUMS.txt update.json)
+          digest=$(sha256sum todo.exe | cut -d ' ' -f1)
+          printf '%s  todo.exe\n' "$digest" | cmp - SHA256SUMS.txt
+          jq -e --arg version "${tag#v}" --arg digest "$digest" --argjson size "$(stat -c %s todo.exe)" \
+            '.version == $version and .size == $size and .sha256 == $digest' update.json >/dev/null
           if draft=$(gh release view "$tag" --json isDraft --jq '.isDraft'); then
             if [[ "$draft" == true ]]; then
               gh release upload "$tag" "${assets[@]}" --clobber
               gh release edit "$tag" --draft=false
             else
-              gh release download "$tag" -p todo.exe -p SHA256SUMS.txt -D published
-              (cd published && sha256sum --check SHA256SUMS.txt)
+              # A published version must keep the exact artifacts that passed this build.
+              gh release download "$tag" -p todo.exe -p SHA256SUMS.txt -p update.json -D published
+              for asset in "${assets[@]}"; do cmp "$asset" "published/$asset"; done
             fi
           else
             gh release create "$tag" "${assets[@]}" --verify-tag --title "todo $tag" --generate-notes \

@@ -178,3 +178,33 @@ fn first_task_sits_directly_below_window_controls_at_both_widths() {
         );
     }
 }
+
+#[test]
+fn checking_for_updates_keeps_the_quick_add_draft_at_both_widths() {
+    for width in [320.0, 960.0] {
+        let mut screen = Screen::new(width, "update-draft");
+        screen.click("添加任务");
+        screen.context.input.text.push_str("写到一半的任务");
+        screen.frame();
+        if width <= 720.0 {
+            screen.click("打开导航");
+        }
+        screen.click("检查更新");
+        assert!(
+            screen
+                .context
+                .accessibility()
+                .nodes
+                .iter()
+                .any(|(_, node)| {
+                    node.role() == Role::Switch && node.label() == Some("自动更新")
+                })
+        );
+        screen.click("关闭");
+        screen.click("添加任务");
+        screen.submit("");
+        let store = Store::open(&screen.directory).unwrap();
+        assert_eq!(store.tasks().len(), 1);
+        assert_eq!(store.tasks()[0].title, "写到一半的任务");
+    }
+}
