@@ -7,6 +7,7 @@ use crate::{platform, restart::Restart};
 use serde::{Deserialize, Serialize};
 
 mod dialogs;
+mod settings;
 mod tasks;
 mod updates;
 
@@ -98,6 +99,8 @@ struct Screen {
     #[serde(skip)]
     updates: UpdatePanel,
     #[serde(skip)]
+    settings: settings::SettingsPanel,
+    #[serde(skip)]
     actions: Vec<Action>,
 }
 
@@ -116,6 +119,7 @@ impl Default for Screen {
             form_value: String::new(),
             error: None,
             updates: UpdatePanel::default(),
+            settings: settings::SettingsPanel::default(),
             actions: Vec::new(),
         }
     }
@@ -140,6 +144,7 @@ enum Action {
     Star(u64, bool),
     Prompt(Prompt),
     Confirm,
+    OpenSettings,
     Move(u64, u64),
 }
 
@@ -202,7 +207,9 @@ impl App for TodoApp {
                 64.0
             },
             bar,
-            ui.is_dialog_open(NAV) || ui.is_dialog_open(DIALOG),
+            ui.is_dialog_open(NAV)
+                || ui.is_dialog_open(DIALOG)
+                || ui.is_dialog_open(settings::DIALOG_ID),
         );
         let screen = &mut self.screen;
         let store = &self.store;
@@ -243,6 +250,7 @@ impl App for TodoApp {
                 });
         }
         screen.dialog(ui, store);
+        screen.settings.dialog(ui);
         let actions = std::mem::take(&mut screen.actions);
         for action in actions {
             if let Err(error) = screen.apply(action, &mut self.store, ui) {
@@ -353,7 +361,21 @@ impl Screen {
                 if ui.button("新建列表").icon(Icon::Plus).ghost().clicked() {
                     self.actions.push(Action::Prompt(Prompt::NewList));
                 }
-                self.updates.button(ui);
+                ui.row().items_center().gap(2).children(|ui| {
+                    self.updates.button(ui);
+                    if ui
+                        .button("设置")
+                        .icon(Icon::Gear)
+                        .icon_only()
+                        .small()
+                        .ghost()
+                        .aria_label("设置")
+                        .tooltip("设置")
+                        .clicked()
+                    {
+                        self.actions.push(Action::OpenSettings);
+                    }
+                });
             });
     }
 
@@ -531,6 +553,10 @@ impl Screen {
                 ui.open_dialog(DIALOG);
             }
             Action::Confirm => self.confirm_dialog(ui, store)?,
+            Action::OpenSettings => {
+                ui.close_dialog(NAV);
+                self.settings.open(ui);
+            }
             Action::Move(task, list) => {
                 store.move_task(task, list)?;
                 ui.close_dialog(DIALOG);

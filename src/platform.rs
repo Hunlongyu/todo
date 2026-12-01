@@ -54,7 +54,7 @@ mod native {
         }
     }
 
-    pub fn single_instance() -> io::Result<Option<Instance>> {
+    pub fn single_instance(activate_existing: bool) -> io::Result<Option<Instance>> {
         let (mutex, last_error) = unsafe {
             let handle = CreateMutexW(null(), 0, INSTANCE_NAME);
             (handle, GetLastError())
@@ -67,6 +67,9 @@ mod native {
             return Ok(Some(guard));
         }
         drop(guard);
+        if !activate_existing {
+            return Ok(None);
+        }
 
         // A second launch can arrive before the first one has painted its first frame.
         let deadline = Instant::now() + Duration::from_secs(4);
@@ -75,8 +78,11 @@ mod native {
             unsafe { EnumWindows(Some(find_previous), &mut previous as *mut HWND as LPARAM) };
             if !previous.is_null() {
                 unsafe {
+                    PostMessageW(previous, crate::tray::OPEN_WINDOW, 0, 0);
                     if IsIconic(previous) != 0 {
                         ShowWindowAsync(previous, SW_RESTORE);
+                    } else if IsWindowVisible(previous) == 0 {
+                        ShowWindowAsync(previous, SW_SHOW);
                     }
                     SetForegroundWindow(previous);
                 }
@@ -158,6 +164,8 @@ mod native {
                 flags |= SWP_NOSIZE;
             }
             SetWindowPos(hwnd, null_mut(), 0, 0, size.right, size.bottom, flags);
+            crate::window_placement::install(hwnd);
+            crate::desktop::attach_tray(hwnd);
         }
         0.0
     }
@@ -398,7 +406,7 @@ mod native {
 
 #[cfg(not(windows))]
 mod native {
-    pub fn single_instance() -> std::io::Result<Option<()>> {
+    pub fn single_instance(_: bool) -> std::io::Result<Option<()>> {
         Ok(Some(()))
     }
     pub fn window_chrome(_: &str, _: f32, _: f32, _: bool) -> f32 {

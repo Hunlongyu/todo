@@ -1,21 +1,27 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod desktop;
 mod model;
 mod platform;
 mod restart;
+#[cfg(windows)]
+mod tray;
 mod ui;
 #[cfg(test)]
 mod ui_tests;
 mod update;
 mod update_http;
 mod update_install;
+#[cfg(windows)]
+mod window_placement;
 
 use cpui::{Appearance, Locale, Options};
 use std::error::Error;
 use std::io;
 
 fn run() -> Result<(), Box<dyn Error>> {
-    let Some(instance) = platform::single_instance()? else {
+    let start_hidden = std::env::args_os().skip(1).any(|arg| arg == "--startup");
+    let Some(instance) = platform::single_instance(!start_hidden)? else {
         return Ok(());
     };
     let directory = model::default_data_dir()?;
@@ -25,6 +31,9 @@ fn run() -> Result<(), Box<dyn Error>> {
             directory.display()
         ))
     })?;
+    desktop::init(&directory, start_hidden)?;
+    #[cfg(windows)]
+    window_placement::init(&directory);
     let options = Options::new(ui::WINDOW_TITLE)
         .size(960, 680)
         .min_size(320, 320)
@@ -34,6 +43,8 @@ fn run() -> Result<(), Box<dyn Error>> {
     let restart = restart::Restart::new(&directory)?;
     let app = ui::TodoApp::new(store).with_restart(restart.clone());
     cpui::run(options, app)?;
+    #[cfg(windows)]
+    window_placement::save();
     drop(instance);
     restart.launch_if_requested()?;
     Ok(())

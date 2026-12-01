@@ -1,16 +1,28 @@
 //! Synchronous HTTPS for the updater's background worker.
 
-use std::io;
+use std::{io, time::SystemTime};
 
 const RELEASES: &str = "https://github.com/Hunlongyu/todo/releases";
-const MIRRORS: [&str; 3] = ["", "https://ghfast.top/", "https://gh-proxy.com/"];
+const MIRRORS: [&str; 3] = ["", "https://gh-proxy.org/", "https://gh-proxy.com/"];
+const MANIFEST: &str = "latest/download/update.json";
 
 // Accept a source only after validation. Some proxies serve HTTP 200 with a
 // login page or a truncated file when their upstream download fails.
 fn from_sources<T>(path: &str, mut attempt: impl FnMut(&str) -> io::Result<T>) -> io::Result<T> {
     let mut last = None;
+    // Proxies cache the mutable "latest" redirect independently of GitHub. Share
+    // a key for one minute, while leaving immutable versioned assets cacheable.
+    let mirror_query = if path == MANIFEST {
+        let age = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default();
+        format!("?check={}", age.as_secs() / 60)
+    } else {
+        String::new()
+    };
     for prefix in MIRRORS {
-        match attempt(&format!("{prefix}{RELEASES}/{path}")) {
+        let query = if prefix.is_empty() { "" } else { &mirror_query };
+        match attempt(&format!("{prefix}{RELEASES}/{path}{query}")) {
             Ok(value) => return Ok(value),
             Err(error) => last = Some(error),
         }
@@ -23,9 +35,7 @@ fn from_sources<T>(path: &str, mut attempt: impl FnMut(&str) -> io::Result<T>) -
 }
 
 pub(super) fn manifest<T>(validate: impl Fn(&[u8]) -> io::Result<T>) -> io::Result<T> {
-    from_sources("latest/download/update.json", |url| {
-        validate(&get(url, 8 * 1024)?)
-    })
+    from_sources(MANIFEST, |url| validate(&get(url, 8 * 1024)?))
 }
 
 pub(super) fn executable(
@@ -96,7 +106,7 @@ mod windows {
         let rest = url.strip_prefix("https://").ok_or_else(invalid)?;
         let (host, path) = rest.split_at(rest.find('/').ok_or_else(invalid)?);
         let github = matches!(host, "github.com" | "release-assets.githubusercontent.com");
-        let same_mirror = host == source && matches!(host, "ghfast.top" | "gh-proxy.com");
+        let same_mirror = host == source && matches!(host, "gh-proxy.org" | "gh-proxy.com");
         if !(github || same_mirror)
             || !path
                 .bytes()
@@ -245,7 +255,7 @@ mod windows {
                 )
                 .is_ok()
             );
-            for mirror in ["ghfast.top", "gh-proxy.com"] {
+            for mirror in ["gh-proxy.org", "gh-proxy.com"] {
                 let url = format!(
                     "https://{mirror}/https://github.com/Hunlongyu/todo/releases/download/v0.2.0/todo.exe"
                 );
@@ -258,7 +268,7 @@ mod windows {
                 "https://github.com@other.example/file",
                 "https://github.com//other.example/file",
                 "https://github.com/file\0suffix",
-                "https://ghfast.top.example/file",
+                "https://gh-proxy.org.example/file",
             ] {
                 assert!(update_target(invalid, "github.com").is_err(), "{invalid:?}");
             }
@@ -284,8 +294,12 @@ mod tests {
         .unwrap();
         assert_eq!(value, 7);
         assert!(calls[0].starts_with("https://github.com/"));
-        assert!(calls[1].starts_with("https://ghfast.top/"));
+        assert!(calls[0].ends_with("/latest/download/update.json"));
+        assert!(calls[1].starts_with("https://gh-proxy.org/"));
         assert!(calls[2].starts_with("https://gh-proxy.com/"));
+        let first_query = calls[1].split_once("?check=").unwrap().1;
+        assert!(first_query.parse::<u64>().is_ok());
+        assert_eq!(calls[2].split_once("?check=").unwrap().1, first_query);
     }
 
     #[test]
@@ -297,7 +311,8 @@ mod tests {
         })
         .unwrap();
         assert_eq!(calls, 1);
-        let final_error = from_sources::<()>("download/v1.0.0/todo.exe", |_| {
+        let final_error = from_sources::<()>("download/v1.0.0/todo.exe", |url| {
+            assert!(url.ends_with("/download/v1.0.0/todo.exe"));
             calls += 1;
             Err(io::Error::new(io::ErrorKind::InvalidData, "文件校验失败"))
         })

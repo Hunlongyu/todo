@@ -23,11 +23,15 @@ todo 是一款 Windows 本地离线待办工具，使用 Rust 和 [CPUI](https:/
 
 任务和列表自动保存在 `%LOCALAPPDATA%\QingTodo\tasks.json`。备份时复制这个文件即可。若需更换存储位置，可在启动前设置环境变量 `TODO_DATA_DIR`。旧版设置的 `QINGTODO_DATA_DIR` 仍然有效，两者同时设置时优先使用 `TODO_DATA_DIR`。
 
+窗口会自动记住上次的位置、尺寸和最大化状态。上次使用的显示器断开时，窗口会回到主屏幕的可见区域。
+
+导航底部的齿轮可以分别开启「最小化到托盘」和「开机自启」，两项默认关闭。最小化到托盘后，点击通知区域的 todo 图标即可恢复窗口，右键图标可退出。开启自启后，当前用户登录 Windows 时 todo 会安静地进入托盘。
+
 ## 软件更新
 
 Windows x64 版启动后会在后台检查版本。只有发现新版时才显示下载图标，宽窗口在左侧导航底部，窄窗口在菜单按钮旁。点击图标即可下载、安装并重启，重新打开时会恢复当前列表和未提交的草稿。断网时可继续处理任务。
 
-更新直接访问 GitHub Releases 下载地址。遇到限速、连接失败或文件校验失败，会依次尝试 `ghfast.top` 和 `gh-proxy.com`。程序用内置公钥验证发布清单的 Ed25519 签名，并在安装前核对 EXE 的大小和 SHA-256。
+更新直接访问 GitHub Releases 下载地址。遇到限速、连接失败或文件校验失败，会依次尝试 `gh-proxy.org` 和 `gh-proxy.com`。程序用内置公钥验证发布清单的 Ed25519 签名，并在安装前核对 EXE 的大小和 SHA-256。
 
 v0.2.0 会按旧机制安装，下次启动进入新版。使用 v0.1.0 时需手动覆盖一次 EXE。若曾关闭后台检查，可删除数据目录下的 `automatic-updates.off` 后重新启动。[下载最新版](https://github.com/Hunlongyu/todo/releases/latest/download/todo.exe)
 

@@ -45,6 +45,7 @@ impl Screen {
                 matches!(
                     node.role(),
                     Role::TextInput
+                        | Role::Switch
                         | Role::Button
                         | Role::CheckBox
                         | Role::ListBoxOption
@@ -221,5 +222,64 @@ fn only_an_available_update_shows_an_icon_and_the_draft_survives_its_click() {
         screen.submit("");
         let store = Store::open(&screen.directory).unwrap();
         assert_eq!(store.tasks()[0].title, "写到一半的任务");
+    }
+}
+
+#[test]
+fn desktop_preferences_are_reachable_in_sidebar_and_narrow_drawer() {
+    for width in [320.0, 960.0] {
+        let mut screen = Screen::new(width, "desktop-settings");
+        screen.surface = Offscreen::new(width, 320.0, 1.0).unwrap();
+        screen.frame();
+
+        if width < 720.0 {
+            screen.click("打开导航");
+        }
+        screen.click("设置");
+        let toggled = |screen: &Screen, label: &str| {
+            let tree = screen.context.accessibility();
+            let node = tree
+                .nodes
+                .iter()
+                .map(|(_, node)| node)
+                .find(|node| node.role() == Role::Switch && node.label() == Some(label))
+                .unwrap();
+            let bounds = node.bounds().unwrap();
+            assert!(
+                bounds.x0 >= 0.0
+                    && bounds.y0 >= 0.0
+                    && bounds.x1 <= width as f64
+                    && bounds.y1 <= 320.0
+            );
+            node.toggled()
+        };
+        for label in ["最小化到托盘", "开机自启"] {
+            assert_eq!(
+                toggled(&screen, label),
+                Some(cpui::accesskit::Toggled::False)
+            );
+            screen.click(label);
+            assert_eq!(
+                toggled(&screen, label),
+                Some(cpui::accesskit::Toggled::True)
+            );
+        }
+        screen.click("完成");
+        if width < 720.0 {
+            screen.click("打开导航");
+        }
+        screen.click("设置");
+        for label in ["最小化到托盘", "开机自启"] {
+            assert_eq!(
+                toggled(&screen, label),
+                Some(cpui::accesskit::Toggled::True)
+            );
+            screen.click(label);
+            assert_eq!(
+                toggled(&screen, label),
+                Some(cpui::accesskit::Toggled::False)
+            );
+        }
+        screen.click("完成");
     }
 }
