@@ -28,7 +28,7 @@ pub struct TaskList {
     pub name: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum View {
     Important,
     List(u64),

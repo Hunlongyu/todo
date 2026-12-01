@@ -3,7 +3,8 @@ use std::io;
 use cpui::{App, Color, IconName as Icon, Response, Side, Theme, Ui};
 
 use crate::model::{INBOX_ID, Store, View};
-use crate::platform;
+use crate::{platform, restart::Restart};
+use serde::{Deserialize, Serialize};
 
 mod dialogs;
 mod tasks;
@@ -43,6 +44,8 @@ pub fn theme() -> Theme {
 pub struct TodoApp {
     store: Store,
     screen: Screen,
+    restart: Option<Restart>,
+    resume_on_first_frame: bool,
 }
 
 impl TodoApp {
@@ -50,29 +53,51 @@ impl TodoApp {
         Self {
             store,
             screen: Screen::default(),
+            restart: None,
+            resume_on_first_frame: false,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn offer_update_for_test(&mut self, version: &str) {
+        self.screen.updates.updater.offer_for_test(version);
+    }
+
+    pub fn with_restart(mut self, restart: Restart) -> Self {
+        self.resume_on_first_frame = true;
+        self.restart = Some(restart);
+        self
     }
 }
 
+#[derive(Serialize, Deserialize)]
 struct TitleEdit {
     id: u64,
     text: String,
+    #[serde(skip)]
     had_focus: bool,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
 struct Screen {
     view: View,
     search: String,
+    #[serde(skip)]
     focus_search: bool,
     draft: String,
     edit: Option<TitleEdit>,
     show_completed: bool,
+    #[serde(skip)]
     locate: Option<u64>,
     highlighted: Option<u64>,
     prompt: Option<Prompt>,
     form_value: String,
+    #[serde(skip)]
     error: Option<String>,
+    #[serde(skip)]
     updates: UpdatePanel,
+    #[serde(skip)]
     actions: Vec<Action>,
 }
 
@@ -96,7 +121,7 @@ impl Default for Screen {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 enum Prompt {
     NewList,
     RenameList(u64),
@@ -116,7 +141,6 @@ enum Action {
     Prompt(Prompt),
     Confirm,
     Move(u64, u64),
-    OpenUpdates,
 }
 
 fn icon_button(ui: &mut Ui<'_>, icon: Icon, label: &str) -> Response {
@@ -141,6 +165,20 @@ impl App for TodoApp {
     }
 
     fn ui(&mut self, ui: &mut Ui<'_>) {
+        if std::mem::take(&mut self.resume_on_first_frame)
+            && let Some(restart) = &self.restart
+        {
+            match restart.recover::<Screen>() {
+                Ok(Some(screen)) => {
+                    self.screen = screen;
+                    if self.screen.prompt.is_some() {
+                        ui.open_dialog(DIALOG);
+                    }
+                }
+                Ok(None) => {}
+                Err(err) => self.screen.error = Some(format!("无法恢复更新前的窗口：{err}")),
+            }
+        }
         self.screen.updates.poll(ui);
         let (width, height) = ui.window_size();
         let narrow = width <= 720.0;
@@ -156,11 +194,15 @@ impl App for TodoApp {
         }
         let hidden_top = platform::window_chrome(
             WINDOW_TITLE,
-            if narrow { 64.0 } else { 244.0 },
+            if !narrow {
+                244.0
+            } else if self.screen.updates.visible() {
+                110.0
+            } else {
+                64.0
+            },
             bar,
-            ui.is_dialog_open(NAV)
-                || ui.is_dialog_open(DIALOG)
-                || ui.is_dialog_open(updates::DIALOG_ID),
+            ui.is_dialog_open(NAV) || ui.is_dialog_open(DIALOG),
         );
         let screen = &mut self.screen;
         let store = &self.store;
@@ -201,7 +243,6 @@ impl App for TodoApp {
                 });
         }
         screen.dialog(ui, store);
-        screen.updates.dialog(ui);
         let actions = std::mem::take(&mut screen.actions);
         for action in actions {
             if let Err(error) = screen.apply(action, &mut self.store, ui) {
@@ -210,6 +251,22 @@ impl App for TodoApp {
                 break;
             }
             ui.request_repaint();
+        }
+        // Complete any edit/input events in this frame before capturing the session.
+        if screen.updates.ready_to_restart()
+            && ui.input().preedit.is_empty()
+            && let Some(restart) = &self.restart
+        {
+            match restart.request(screen) {
+                Ok(()) => {
+                    self.restart = None;
+                    ui.close_window();
+                }
+                Err(err) => {
+                    screen.updates.restart_failed(err);
+                    ui.request_repaint();
+                }
+            }
         }
     }
 }
@@ -238,6 +295,9 @@ impl Screen {
                         .clicked()
                     {
                         ui.open_dialog(NAV);
+                    }
+                    if self.updates.visible() && !ui.is_dialog_open(NAV) {
+                        self.updates.button(ui);
                     }
                 }
             });
@@ -293,9 +353,7 @@ impl Screen {
                 if ui.button("新建列表").icon(Icon::Plus).ghost().clicked() {
                     self.actions.push(Action::Prompt(Prompt::NewList));
                 }
-                if ui.button("检查更新").small().ghost().clicked() {
-                    self.actions.push(Action::OpenUpdates);
-                }
+                self.updates.button(ui);
             });
     }
 
@@ -350,7 +408,6 @@ impl Screen {
         if self.prompt.is_none() {
             self.show_error(ui);
         }
-        self.updates.notice(ui);
         ui.column().h(8);
         ui.key("quick-add", |ui| {
             let field = ui
@@ -474,10 +531,6 @@ impl Screen {
                 ui.open_dialog(DIALOG);
             }
             Action::Confirm => self.confirm_dialog(ui, store)?,
-            Action::OpenUpdates => {
-                ui.close_dialog(NAV);
-                self.updates.open(ui);
-            }
             Action::Move(task, list) => {
                 store.move_task(task, list)?;
                 ui.close_dialog(DIALOG);

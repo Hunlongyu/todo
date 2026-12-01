@@ -1,14 +1,10 @@
-use super::{Icon, Ui, icon_button};
+use super::{Icon, Ui};
 use crate::update::{UpdateStatus, Updater};
-
-pub(super) const DIALOG_ID: &str = "software-update";
-const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Default)]
 pub(super) struct UpdatePanel {
-    updater: Updater,
-    dismissed: Option<String>,
-    setting_error: Option<String>,
+    pub(super) updater: Updater,
+    restart_error: Option<String>,
 }
 
 impl UpdatePanel {
@@ -16,113 +12,124 @@ impl UpdatePanel {
         self.updater.poll(ui.waker());
     }
 
-    pub(super) fn open(&mut self, ui: &mut Ui<'_>) {
-        self.setting_error = None;
-        if matches!(
+    pub(super) fn visible(&self) -> bool {
+        matches!(
             self.updater.status(),
-            UpdateStatus::Idle
-                | UpdateStatus::Checking
-                | UpdateStatus::Current
+            UpdateStatus::Available(_)
+                | UpdateStatus::Installing
+                | UpdateStatus::Installed(_)
                 | UpdateStatus::Failed(_)
-        ) {
-            self.updater.check(ui.waker());
-        }
-        ui.open_dialog(DIALOG_ID);
+        )
     }
 
-    pub(super) fn notice(&mut self, ui: &mut Ui<'_>) {
-        let (version, installed) = match self.updater.status() {
-            UpdateStatus::Available(version) => (version.as_str(), false),
-            UpdateStatus::Installed(version) => (version.as_str(), true),
+    pub(super) fn button(&mut self, ui: &mut Ui<'_>) {
+        let (icon, label, tip, busy) = match self.updater.status() {
+            UpdateStatus::Available(version) => (
+                Icon::DownloadLine,
+                "更新并重启",
+                format!("更新至 v{} 并重启", version.trim_start_matches('v')),
+                false,
+            ),
+            UpdateStatus::Installing => (
+                Icon::Loader,
+                "正在更新",
+                "正在下载并安装更新，完成后重启".into(),
+                true,
+            ),
+            UpdateStatus::Failed(error) => (
+                Icon::Refresh,
+                "重试更新",
+                format!("{error}。点击重试更新"),
+                false,
+            ),
+            UpdateStatus::Installed(_) => match &self.restart_error {
+                Some(error) => (
+                    Icon::Refresh,
+                    "重试重启",
+                    format!("无法重启：{error}。点击重试"),
+                    false,
+                ),
+                None => (Icon::Loader, "正在重启", "正在重启应用".into(), true),
+            },
             _ => return,
         };
-        if self.dismissed.as_deref() == Some(version) || ui.is_dialog_open(DIALOG_ID) {
-            return;
-        }
-        let display_version = version.trim_start_matches('v');
-        ui.row().w_fill().items_center().gap(4).children(|ui| {
-            if installed {
-                ui.text(format_args!("v{display_version} 已安装，下次启动生效。"))
-                    .text_sm()
-                    .w_fill();
+        if ui
+            .button(label)
+            .icon(icon)
+            .icon_only()
+            .small()
+            .ghost()
+            .loading(busy)
+            .aria_label(label)
+            .tooltip(tip)
+            .clicked()
+        {
+            if self.restart_error.is_some() {
+                self.restart_error = None;
             } else {
-                ui.text(format_args!("有新版本 v{display_version}"))
-                    .text_sm()
-                    .w_fill();
-                if ui.button("查看更新").small().ghost().clicked() {
-                    ui.open_dialog(DIALOG_ID);
-                }
+                self.updater.install(ui.waker());
             }
-            if icon_button(ui, Icon::Close, "关闭更新提示").clicked() {
-                self.dismissed = Some(version.to_owned());
-            }
-        });
+            ui.request_repaint();
+        }
     }
 
-    pub(super) fn dialog(&mut self, ui: &mut Ui<'_>) {
-        ui.dialog(DIALOG_ID).title("软件更新").children(|ui| {
-            match self.updater.status() {
-                UpdateStatus::Idle => {
-                    ui.text(format_args!("当前版本 v{CURRENT_VERSION}。"));
-                }
-                UpdateStatus::Checking => {
-                    ui.text("正在检查新版本…");
-                }
-                UpdateStatus::Current => {
-                    ui.text(format_args!("当前已是最新版本 v{CURRENT_VERSION}。"));
-                }
-                UpdateStatus::Available(version) => {
-                    let version = version.trim_start_matches('v');
-                    ui.text(format_args!("可从 v{CURRENT_VERSION} 更新到 v{version}。"))
-                        .w_fill();
-                }
-                UpdateStatus::Installing => {
-                    ui.text("正在下载并安装更新…");
-                }
-                UpdateStatus::Installed(version) => {
-                    let version = version.trim_start_matches('v');
-                    ui.text(format_args!("v{version} 已安装，下次启动时生效。"))
-                        .w_fill();
-                }
-                UpdateStatus::Failed(message) => {
-                    ui.text(message).w_fill();
-                }
-            }
-            let mut automatic = self.updater.automatic();
-            if ui.switch(&mut automatic, "自动更新").changed() {
-                self.setting_error = self
-                    .updater
-                    .set_automatic(automatic)
-                    .err()
-                    .map(|error| format!("无法保存更新设置：{error}"));
-            }
-            ui.text("开启后在后台下载并安装新版，下次启动生效。")
-                .text_sm()
-                .muted()
-                .w_fill();
-            if let Some(error) = &self.setting_error {
-                let danger = ui.theme().danger;
-                ui.text(error).text_color(danger).text_sm().w_fill();
-            }
-            ui.row().w_fill().justify_end().gap(8).children(|ui| {
-                if ui.button("关闭").ghost().clicked() {
-                    ui.close_dialog(DIALOG_ID);
-                }
-                match self.updater.status() {
-                    UpdateStatus::Available(_) => {
-                        if ui.button("安装更新").primary().clicked() {
-                            self.dismissed = None;
-                            self.updater.install(ui.waker());
-                        }
-                    }
-                    UpdateStatus::Idle | UpdateStatus::Failed(_)
-                        if ui.button("重新检查").primary().clicked() =>
-                    {
-                        self.updater.check(ui.waker());
-                    }
-                    _ => {}
-                }
-            });
-        });
+    pub(super) fn ready_to_restart(&self) -> bool {
+        self.restart_error.is_none() && matches!(self.updater.status(), UpdateStatus::Installed(_))
+    }
+
+    pub(super) fn restart_failed(&mut self, error: std::io::Error) {
+        self.restart_error = Some(error.to_string());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        model::{INBOX_ID, Store, View},
+        restart::Restart,
+        ui::{Prompt, Screen, TitleEdit, TodoApp, theme},
+    };
+    use cpui::{Context, Offscreen};
+
+    #[test]
+    fn first_frame_restores_unsubmitted_edits_after_an_update_restart() {
+        for form_open in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let restart = Restart::new(dir.path()).unwrap();
+            let mut store = Store::open(dir.path()).unwrap();
+            let task = store.add_task("原标题", INBOX_ID, true).unwrap();
+            let screen = Screen {
+                view: View::Important,
+                draft: "未提交的新任务".into(),
+                prompt: form_open.then_some(Prompt::NewList),
+                form_value: "写到一半的列表".into(),
+                edit: (!form_open).then(|| TitleEdit {
+                    id: task,
+                    text: "正在修改的标题".into(),
+                    had_focus: true,
+                }),
+                ..Default::default()
+            };
+            restart.request(&screen).unwrap();
+            let mut app = TodoApp::new(store).with_restart(restart);
+            let mut surface = Offscreen::new(400.0, 680.0, 1.0).unwrap();
+            let mut context = Context::new(theme());
+            context.frame(&mut surface, &mut app);
+            context.frame(&mut surface, &mut app);
+            let nodes = context.accessibility().nodes;
+            let (label, value) = if form_open {
+                ("列表名称", "写到一半的列表")
+            } else {
+                ("任务标题", "正在修改的标题")
+            };
+            assert!(
+                nodes.iter().any(|(_, node)| {
+                    node.label() == Some(label) && node.value() == Some(value)
+                })
+            );
+            assert_eq!(app.screen.draft, "未提交的新任务");
+            assert_eq!(app.screen.view, View::Important);
+            assert_eq!(app.store.tasks()[0].title, "原标题");
+        }
     }
 }

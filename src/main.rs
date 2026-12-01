@@ -2,6 +2,7 @@
 
 mod model;
 mod platform;
+mod restart;
 mod ui;
 #[cfg(test)]
 mod ui_tests;
@@ -14,7 +15,7 @@ use std::error::Error;
 use std::io;
 
 fn run() -> Result<(), Box<dyn Error>> {
-    let Some(_instance) = platform::single_instance()? else {
+    let Some(instance) = platform::single_instance()? else {
         return Ok(());
     };
     let directory = model::default_data_dir()?;
@@ -30,7 +31,11 @@ fn run() -> Result<(), Box<dyn Error>> {
         .appearance(Appearance::Light)
         .theme(ui::theme())
         .locale(Locale::zh_cn());
-    cpui::run(options, ui::TodoApp::new(store))?;
+    let restart = restart::Restart::new(&directory)?;
+    let app = ui::TodoApp::new(store).with_restart(restart.clone());
+    cpui::run(options, app)?;
+    drop(instance);
+    restart.launch_if_requested()?;
     Ok(())
 }
 

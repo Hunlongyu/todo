@@ -1,10 +1,50 @@
 //! Synchronous HTTPS for the updater's background worker.
 
+use std::io;
+
+const RELEASES: &str = "https://github.com/Hunlongyu/todo/releases";
+const MIRRORS: [&str; 3] = ["", "https://ghfast.top/", "https://gh-proxy.com/"];
+
+// Accept a source only after validation. Some proxies serve HTTP 200 with a
+// login page or a truncated file when their upstream download fails.
+fn from_sources<T>(path: &str, mut attempt: impl FnMut(&str) -> io::Result<T>) -> io::Result<T> {
+    let mut last = None;
+    for prefix in MIRRORS {
+        match attempt(&format!("{prefix}{RELEASES}/{path}")) {
+            Ok(value) => return Ok(value),
+            Err(error) => last = Some(error),
+        }
+    }
+    let error = last.expect("at least one update source");
+    Err(io::Error::new(
+        error.kind(),
+        format!("官方源和备用镜像均未返回有效更新：{error}"),
+    ))
+}
+
+pub(super) fn manifest<T>(validate: impl Fn(&[u8]) -> io::Result<T>) -> io::Result<T> {
+    from_sources("latest/download/update.json", |url| {
+        validate(&get(url, 8 * 1024)?)
+    })
+}
+
+pub(super) fn executable(
+    version: &str,
+    limit: usize,
+    validate: impl Fn(&[u8]) -> io::Result<()>,
+) -> io::Result<Vec<u8>> {
+    from_sources(&format!("download/v{version}/todo.exe"), |url| {
+        let bytes = get(url, limit)?;
+        validate(&bytes)?;
+        Ok(bytes)
+    })
+}
+
 #[cfg(windows)]
-pub(super) use windows::get;
+use windows::get;
 
 #[cfg(not(windows))]
-pub(super) fn get(_: &str, _: usize) -> std::io::Result<Vec<u8>> {
+fn get(_: &str, _: usize) -> std::io::Result<Vec<u8>> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
         "仅 Windows 支持自动更新",
@@ -51,19 +91,16 @@ mod windows {
         s.encode_utf16().chain(Some(0)).collect()
     }
 
-    fn github_target(url: &str) -> io::Result<(&str, &str)> {
+    fn update_target<'a>(url: &'a str, source: &str) -> io::Result<(&'a str, &'a str)> {
         let invalid = || io::Error::new(ErrorKind::InvalidData, "更新文件地址无效");
         let rest = url.strip_prefix("https://").ok_or_else(invalid)?;
         let (host, path) = rest.split_at(rest.find('/').ok_or_else(invalid)?);
-        if !matches!(
-            host,
-            "github.com"
-                | "api.github.com"
-                | "release-assets.githubusercontent.com"
-                | "objects.githubusercontent.com"
-        ) || !path
-            .bytes()
-            .all(|b| b.is_ascii_graphic() && !matches!(b, b'\\' | b'#'))
+        let github = matches!(host, "github.com" | "release-assets.githubusercontent.com");
+        let same_mirror = host == source && matches!(host, "ghfast.top" | "gh-proxy.com");
+        if !(github || same_mirror)
+            || !path
+                .bytes()
+                .all(|b| b.is_ascii_graphic() && !matches!(b, b'\\' | b'#'))
             || path.starts_with("//")
         {
             return Err(invalid());
@@ -89,7 +126,11 @@ mod windows {
             .map_err(|_| io::Error::new(ErrorKind::InvalidData, "更新下载重定向无效"))
     }
 
-    pub(crate) fn get(url: &str, limit: usize) -> io::Result<Vec<u8>> {
+    pub(super) fn get(url: &str, limit: usize) -> io::Result<Vec<u8>> {
+        let (source, _) = url
+            .strip_prefix("https://")
+            .and_then(|rest| rest.split_once('/'))
+            .ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "更新文件地址无效"))?;
         let agent = wide(concat!("todo/", env!("CARGO_PKG_VERSION")));
         let session = Handle::new(unsafe {
             WinHttpOpen(
@@ -100,7 +141,8 @@ mod windows {
                 0,
             )
         })?;
-        check(unsafe { WinHttpSetTimeouts(session.0, 8_000, 10_000, 10_000, 20_000) })?;
+        let receive_timeout = if limit <= 8 * 1024 { 8_000 } else { 20_000 };
+        check(unsafe { WinHttpSetTimeouts(session.0, 4_000, 5_000, 5_000, receive_timeout) })?;
         // Validate each redirect before following it, including its HTTPS scheme and host.
         let policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
         check(unsafe {
@@ -111,10 +153,14 @@ mod windows {
                 size_of_val(&policy) as u32,
             )
         })?;
-        let deadline = Instant::now() + Duration::from_secs(120);
+        let deadline =
+            Instant::now() + Duration::from_secs(if limit <= 8 * 1024 { 20 } else { 120 });
         let mut target = url.to_owned();
         for _ in 0..6 {
-            let (host, path) = github_target(&target)?;
+            if Instant::now() > deadline {
+                return Err(io::Error::new(ErrorKind::TimedOut, "下载更新超时"));
+            }
+            let (host, path) = update_target(&target, source)?;
             let connection =
                 Handle::new(unsafe { WinHttpConnect(session.0, wide(host).as_ptr(), 443, 0) })?;
             let accept = [windows_sys::w!("*/*"), null()];
@@ -188,22 +234,76 @@ mod windows {
 
     #[cfg(test)]
     mod tests {
-        use super::github_target;
+        use super::update_target;
 
         #[test]
         fn accepts_only_https_github_update_targets() {
             assert!(
-                github_target("https://release-assets.githubusercontent.com/a/b?sig=a%2Fb").is_ok()
+                update_target(
+                    "https://release-assets.githubusercontent.com/a/b?sig=a%2Fb",
+                    "github.com"
+                )
+                .is_ok()
             );
+            for mirror in ["ghfast.top", "gh-proxy.com"] {
+                let url = format!(
+                    "https://{mirror}/https://github.com/Hunlongyu/todo/releases/download/v0.2.0/todo.exe"
+                );
+                assert!(update_target(&url, mirror).is_ok());
+                assert!(update_target(&url, "github.com").is_err());
+            }
             for invalid in [
                 "http://github.com/file",
                 "https://github.com.example/file",
                 "https://github.com@other.example/file",
                 "https://github.com//other.example/file",
                 "https://github.com/file\0suffix",
+                "https://ghfast.top.example/file",
             ] {
-                assert!(github_target(invalid).is_err(), "{invalid:?}");
+                assert!(update_target(invalid, "github.com").is_err(), "{invalid:?}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retries_rate_limits_and_invalid_payloads_in_order() {
+        let mut calls = vec![];
+        let value = from_sources("latest/download/update.json", |url| {
+            calls.push(url.to_owned());
+            match calls.len() {
+                1 => Err(io::Error::other("HTTP 429")),
+                2 => Err(io::Error::new(io::ErrorKind::InvalidData, "清单签名错误")),
+                _ => Ok(7),
+            }
+        })
+        .unwrap();
+        assert_eq!(value, 7);
+        assert!(calls[0].starts_with("https://github.com/"));
+        assert!(calls[1].starts_with("https://ghfast.top/"));
+        assert!(calls[2].starts_with("https://gh-proxy.com/"));
+    }
+
+    #[test]
+    fn returns_on_first_valid_response_and_reports_total_failure() {
+        let mut calls = 0;
+        from_sources("download/v1.0.0/todo.exe", |_| {
+            calls += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(calls, 1);
+        let final_error = from_sources::<()>("download/v1.0.0/todo.exe", |_| {
+            calls += 1;
+            Err(io::Error::new(io::ErrorKind::InvalidData, "文件校验失败"))
+        })
+        .unwrap_err();
+        assert_eq!(calls, 4);
+        assert_eq!(final_error.kind(), io::ErrorKind::InvalidData);
+        assert!(final_error.to_string().contains("文件校验失败"));
     }
 }

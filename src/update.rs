@@ -1,20 +1,22 @@
+//! Discover signed releases silently. Only an explicit click starts an installation.
+
 use std::{
-    fs, io,
-    path::PathBuf,
+    io,
     sync::mpsc::{self, Receiver, TryRecvError},
     thread,
     time::{Duration, Instant},
 };
 
 use cpui::Waker;
+use ed25519_dalek::{Signature, VerifyingKey};
 use semver::Version;
 use serde::Deserialize;
 
 use crate::{model, update_http, update_install};
 
-const RELEASES: &str = "https://github.com/Hunlongyu/todo/releases";
 const MAX_EXE_BYTES: usize = 32 * 1024 * 1024;
 const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+const PUBLIC_KEY: &str = include_str!("../assets/update-key.hex");
 
 #[derive(Debug, Default, PartialEq)]
 pub enum UpdateStatus {
@@ -33,22 +35,48 @@ struct Release {
     version: String,
     size: usize,
     sha256: String,
+    signature: String,
 }
 
-fn available_release(manifest: &[u8], current: &str) -> io::Result<Option<Release>> {
-    let release: Release = serde_json::from_slice(manifest)?;
-    let parse = |v: &str| Version::parse(v).map_err(io::Error::other);
-    let version = parse(&release.version)?;
-    if !version.pre.is_empty() || !version.build.is_empty() || version <= parse(current)? {
-        return Ok(None);
+fn invalid_manifest() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "更新清单格式或签名无效")
+}
+
+fn decode_hex<const N: usize>(text: &str) -> io::Result<[u8; N]> {
+    if text.len() != 2 * N || !text.bytes().all(|ch| ch.is_ascii_hexdigit()) {
+        return Err(invalid_manifest());
     }
-    if !(64..=MAX_EXE_BYTES).contains(&release.size)
+    let mut bytes = [0; N];
+    for (i, byte) in bytes.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[2 * i..2 * i + 2], 16).map_err(|_| invalid_manifest())?;
+    }
+    Ok(bytes)
+}
+
+fn available_release(manifest: &[u8], current: &str, key: &str) -> io::Result<Option<Release>> {
+    let release: Release = serde_json::from_slice(manifest)?;
+    let version = Version::parse(&release.version).map_err(|_| invalid_manifest())?;
+    if !version.pre.is_empty()
+        || !version.build.is_empty()
+        || !(64..=MAX_EXE_BYTES).contains(&release.size)
         || release.sha256.len() != 64
         || !release.sha256.bytes().all(|ch| ch.is_ascii_hexdigit())
     {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "更新清单无效"));
+        return Err(invalid_manifest());
     }
-    Ok(Some(release))
+    // Signed even for a non-upgrade, so bogus mirror responses trigger failover.
+    let message = format!(
+        "todo-windows-x64\n{}\n{}\n{}\n",
+        release.version, release.size, release.sha256
+    );
+    let key = VerifyingKey::from_bytes(&decode_hex(key.trim())?).map_err(|_| invalid_manifest())?;
+    key.verify_strict(
+        message.as_bytes(),
+        &Signature::from_bytes(&decode_hex(&release.signature)?),
+    )
+    .map_err(|_| invalid_manifest())?;
+    let current = Version::parse(current).map_err(io::Error::other)?;
+    Ok((version > current).then_some(release))
 }
 
 enum Reply {
@@ -60,75 +88,30 @@ pub struct Updater {
     status: UpdateStatus,
     offer: Option<Release>,
     receiver: Option<Receiver<io::Result<Reply>>>,
-    preference: Option<PathBuf>,
-    automatic: bool,
-    background: bool,
+    check_enabled: bool,
     next_check: Instant,
 }
 
 impl Default for Updater {
     fn default() -> Self {
-        let dir = if cfg!(test) {
-            None
-        } else {
-            model::default_data_dir().ok()
-        };
-        Self::new(dir)
-    }
-}
-
-impl Updater {
-    fn new(directory: Option<PathBuf>) -> Self {
-        let preference = directory.map(|dir| dir.join("automatic-updates.off"));
-        let automatic = preference
-            .as_ref()
-            .is_some_and(|file| matches!(file.try_exists(), Ok(false)));
+        // Respect an explicit opt-out saved by v0.2.0. Unit-test frames stay offline.
+        let check_enabled = !cfg!(test)
+            && model::default_data_dir().ok().is_some_and(|dir| {
+                matches!(dir.join("automatic-updates.off").try_exists(), Ok(false))
+            });
         Self {
             status: UpdateStatus::Idle,
             offer: None,
             receiver: None,
-            preference,
-            automatic,
-            background: false,
+            check_enabled,
             next_check: Instant::now(),
         }
     }
+}
 
+impl Updater {
     pub fn status(&self) -> &UpdateStatus {
         &self.status
-    }
-
-    pub fn automatic(&self) -> bool {
-        self.automatic
-    }
-
-    pub fn set_automatic(&mut self, enabled: bool) -> io::Result<()> {
-        if enabled == self.automatic {
-            return Ok(());
-        }
-        if let Some(path) = &self.preference {
-            if enabled {
-                match fs::remove_file(path) {
-                    Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-                    result => result?,
-                }
-            } else {
-                fs::create_dir_all(path.parent().expect("preference has a parent"))?;
-                fs::write(path, [])?;
-            }
-        }
-        self.automatic = enabled;
-        self.next_check = Instant::now();
-        if self.background && !enabled {
-            // An in-flight download may finish, but its result can no longer be installed.
-            self.receiver = None;
-            self.offer = None;
-            if !matches!(self.status, UpdateStatus::Installed(_)) {
-                self.status = UpdateStatus::Idle;
-            }
-            self.background = false;
-        }
-        Ok(())
     }
 
     pub fn poll(&mut self, waker: Waker) {
@@ -143,14 +126,10 @@ impl Updater {
                 Ok(Reply::Checked(Some(release))) => {
                     self.status = UpdateStatus::Available(release.version.clone());
                     self.offer = Some(release);
-                    if self.background && self.automatic {
-                        self.download(waker);
-                    }
                 }
                 Ok(Reply::Checked(None)) => self.status = UpdateStatus::Current,
                 Ok(Reply::Downloaded(bytes)) => {
-                    // Commit the verified file on the GUI thread. A normal window close can
-                    // cancel a download but cannot interrupt the actual replacement.
+                    // Window events cannot interrupt the short final replacement.
                     match update_install::replace(&bytes) {
                         Ok(()) => {
                             let release = self.offer.take().expect("download has a release");
@@ -161,51 +140,39 @@ impl Updater {
                 }
                 Err(error) => self.fail(error),
             }
-            return;
-        }
-        if self.automatic
+        } else if self.check_enabled
             && Instant::now() >= self.next_check
-            && !matches!(self.status, UpdateStatus::Installed(_))
+            && matches!(self.status, UpdateStatus::Idle | UpdateStatus::Current)
         {
-            self.start_check(waker, true);
+            self.next_check = Instant::now() + CHECK_INTERVAL;
+            self.status = UpdateStatus::Checking;
+            self.spawn(waker, || {
+                update_http::manifest(|bytes| {
+                    available_release(bytes, env!("CARGO_PKG_VERSION"), PUBLIC_KEY)
+                })
+                .map(Reply::Checked)
+            });
         }
-    }
-
-    pub fn check(&mut self, waker: Waker) {
-        if matches!(self.status, UpdateStatus::Checking) {
-            self.background = false;
-        } else if self.receiver.is_none() && !matches!(self.status, UpdateStatus::Installed(_)) {
-            self.start_check(waker, false);
-        }
-    }
-
-    fn start_check(&mut self, waker: Waker, background: bool) {
-        self.next_check = Instant::now() + CHECK_INTERVAL;
-        self.offer = None;
-        self.background = background;
-        self.status = UpdateStatus::Checking;
-        self.spawn(waker, || {
-            let url = format!("{RELEASES}/latest/download/update.json");
-            let bytes = update_http::get(&url, 8 * 1024)?;
-            available_release(&bytes, env!("CARGO_PKG_VERSION")).map(Reply::Checked)
-        });
     }
 
     pub fn install(&mut self, waker: Waker) {
-        if self.receiver.is_none() && matches!(self.status, UpdateStatus::Available(_)) {
-            self.background = false;
-            self.download(waker);
+        if self.receiver.is_some()
+            || !matches!(
+                self.status,
+                UpdateStatus::Available(_) | UpdateStatus::Failed(_)
+            )
+        {
+            return;
         }
-    }
-
-    fn download(&mut self, waker: Waker) {
-        let release = self.offer.clone().expect("available release to download");
+        let Some(release) = self.offer.clone() else {
+            return;
+        };
         self.status = UpdateStatus::Installing;
         self.spawn(waker, move || {
-            let url = format!("{RELEASES}/download/v{}/todo.exe", release.version);
-            let bytes = update_http::get(&url, release.size)?;
-            update_install::verify(&bytes, release.size, &release.sha256)?;
-            Ok(Reply::Downloaded(bytes))
+            update_http::executable(&release.version, release.size, |bytes| {
+                update_install::verify(bytes, release.size, &release.sha256)
+            })
+            .map(Reply::Downloaded)
         });
     }
 
@@ -220,7 +187,7 @@ impl Updater {
             .name("todo-update".into())
             .spawn(move || {
                 let result = if cfg!(test) {
-                    Ok(Reply::Checked(None)) // GUI tests use an offscreen window and no network.
+                    Err(io::Error::other("离线测试"))
                 } else if cfg!(all(windows, target_arch = "x86_64")) {
                     operation()
                 } else {
@@ -237,57 +204,90 @@ impl Updater {
     }
 
     fn fail(&mut self, error: io::Error) {
-        self.status = if self.background && self.offer.is_none() {
-            UpdateStatus::Idle
-        } else {
+        // An offline startup stays quiet. Only a requested installation offers a retry.
+        self.status = if self.offer.is_some() {
             UpdateStatus::Failed(error.to_string())
+        } else {
+            UpdateStatus::Idle
         };
+    }
+
+    #[cfg(test)]
+    pub(crate) fn offer_for_test(&mut self, version: &str) {
+        self.offer = Some(Release {
+            version: version.into(),
+            size: 2048,
+            sha256: "da".repeat(32),
+            signature: String::new(),
+        });
+        self.status = UpdateStatus::Available(version.into());
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ed25519_dalek::{Signer, SigningKey};
+    use std::fmt::Write;
 
-    fn manifest(version: &str) -> Vec<u8> {
-        serde_json::to_vec(&serde_json::json!({
-            "version": version, "size": 2048, "sha256": "da".repeat(32)
-        }))
-        .unwrap()
-    }
-
-    #[test]
-    fn selects_only_newer_stable_release_versions() {
-        for v in ["1.2.0", "1.0.0", "1.3.0-beta.1"] {
-            assert!(available_release(&manifest(v), "1.2.0").unwrap().is_none());
+    fn hex(bytes: &[u8]) -> String {
+        let mut out = String::new();
+        for byte in bytes {
+            write!(out, "{byte:02x}").unwrap();
         }
-        assert!(
-            available_release(&manifest("1.10.0"), "1.2.0")
-                .unwrap()
-                .is_some()
-        );
-        assert!(available_release(&manifest("../2"), "1.2.0").is_err());
-        assert!(
-            available_release(br#"{"version":"1.3.0","size":3,"sha256":"00"}"#, "1.2.0").is_err()
-        );
+        out
+    }
+
+    fn signed_manifest() -> (serde_json::Value, String) {
+        let key = SigningKey::from_bytes(&[42; 32]);
+        let digest = "da".repeat(32);
+        let sig = key.sign(format!("todo-windows-x64\n1.10.0\n2048\n{digest}\n").as_bytes());
+        (
+            serde_json::json!({"version":"1.10.0","size":2048,"sha256":digest,"signature":hex(&sig.to_bytes())}),
+            hex(key.verifying_key().as_bytes()),
+        )
     }
 
     #[test]
-    fn opting_out_survives_a_restart_and_discards_pending_background_install() {
-        let temp = tempfile::tempdir().unwrap();
-        let dir = Some(temp.path().to_path_buf());
-        let mut updates = Updater::new(dir.clone());
-        assert!(updates.automatic());
-        let (send, receive) = mpsc::channel();
-        updates.receiver = Some(receive);
-        updates.background = true;
-        updates.status = UpdateStatus::Installing;
-        updates.set_automatic(false).unwrap();
-        assert!(send.send(Ok(Reply::Downloaded(vec![]))).is_err());
-        assert_eq!(updates.status(), &UpdateStatus::Idle);
-        let mut reopened = Updater::new(dir.clone());
-        assert!(!reopened.automatic());
-        reopened.set_automatic(true).unwrap();
-        assert!(Updater::new(dir).automatic());
+    fn only_an_authentic_newer_stable_manifest_can_offer_an_install() {
+        let (manifest, key) = signed_manifest();
+        let bytes = serde_json::to_vec(&manifest).unwrap();
+        assert!(available_release(&bytes, "1.9.0", &key).unwrap().is_some());
+        assert!(available_release(&bytes, "1.10.0", &key).unwrap().is_none());
+        assert!(available_release(&bytes, "2.0.0", &key).unwrap().is_none());
+        assert!(available_release(&bytes, "1.0.0", PUBLIC_KEY).is_err());
+        for (field, value) in [
+            ("version", serde_json::json!("0.0.1")),
+            ("size", serde_json::json!(2047)),
+            ("sha256", serde_json::json!("bb".repeat(32))),
+            ("signature", serde_json::json!("00".repeat(64))),
+        ] {
+            let mut changed = manifest.clone();
+            changed[field] = value;
+            assert!(
+                available_release(&serde_json::to_vec(&changed).unwrap(), "1.0.0", &key).is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn discovery_waits_for_a_click_even_when_automatic_checks_are_enabled() {
+        let mut updates = Updater {
+            check_enabled: true,
+            ..Updater::default()
+        };
+        let (tx, rx) = mpsc::channel();
+        updates.receiver = Some(rx);
+        let (manifest, _) = signed_manifest();
+        tx.send(Ok(Reply::Checked(Some(
+            serde_json::from_value(manifest).unwrap(),
+        ))))
+        .unwrap();
+        updates.poll(Waker::new(|| {}));
+        updates.poll(Waker::new(|| {}));
+        assert_eq!(updates.status(), &UpdateStatus::Available("1.10.0".into()));
+        assert!(updates.receiver.is_none());
+        updates.install(Waker::new(|| {}));
+        assert_eq!(updates.status(), &UpdateStatus::Installing);
     }
 }

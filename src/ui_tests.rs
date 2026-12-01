@@ -180,31 +180,46 @@ fn first_task_sits_directly_below_window_controls_at_both_widths() {
 }
 
 #[test]
-fn checking_for_updates_keeps_the_quick_add_draft_at_both_widths() {
+fn only_an_available_update_shows_an_icon_and_the_draft_survives_its_click() {
     for width in [320.0, 960.0] {
-        let mut screen = Screen::new(width, "update-draft");
-        screen.click("添加任务");
-        screen.context.input.text.push_str("写到一半的任务");
-        screen.frame();
-        if width <= 720.0 {
-            screen.click("打开导航");
-        }
-        screen.click("检查更新");
-        assert!(
+        let mut screen = Screen::new(width, "quiet-update");
+        let visible = |screen: &Screen, name: &str| {
             screen
                 .context
                 .accessibility()
                 .nodes
                 .iter()
-                .any(|(_, node)| {
-                    node.role() == Role::Switch && node.label() == Some("自动更新")
-                })
+                .any(|(_, node)| node.label() == Some(name))
+        };
+        assert!(!visible(&screen, "检查更新"));
+        assert!(!visible(&screen, "更新并重启"));
+        screen.click("添加任务");
+        screen.context.input.text.push_str("写到一半的任务");
+        screen.frame();
+        screen.app.offer_update_for_test("9.0.0");
+        screen.frame();
+        let nodes = screen.context.accessibility().nodes;
+        let button = nodes
+            .iter()
+            .map(|(_, node)| node)
+            .find(|node| node.label() == Some("更新并重启"))
+            .unwrap();
+        assert_eq!(button.role(), Role::Button);
+        let rect = button.bounds().unwrap();
+        assert!(
+            rect.width() >= 20.0
+                && rect.width() <= 44.0
+                && rect.x0 >= 0.0
+                && rect.x1 <= width as f64
         );
-        screen.click("关闭");
+        if width < 720.0 {
+            assert!(rect.x1 <= 110.0, "update icon in the native drag region");
+        }
+        screen.click("更新并重启");
+        assert!(!visible(&screen, "软件更新"));
         screen.click("添加任务");
         screen.submit("");
         let store = Store::open(&screen.directory).unwrap();
-        assert_eq!(store.tasks().len(), 1);
         assert_eq!(store.tasks()[0].title, "写到一半的任务");
     }
 }

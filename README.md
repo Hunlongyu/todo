@@ -25,9 +25,11 @@ todo 是一款 Windows 本地离线待办工具，使用 Rust 和 [CPUI](https:/
 
 ## 软件更新
 
-Windows x64 版默认在启动后于后台检查 GitHub Releases。发现新版本时，程序会下载 EXE，核对文件大小和 SHA-256 后安装，下次打开时生效。离线时仍可正常使用任务列表。
+Windows x64 版启动后会在后台检查版本。只有发现新版时才显示下载图标，宽窗口在左侧导航底部，窄窗口在菜单按钮旁。点击图标即可下载、安装并重启，重新打开时会恢复当前列表和未提交的草稿。断网时可继续处理任务。
 
-点击列表导航底部的「检查更新」，可以手动检查版本，也可以关闭自动更新。使用 v0.1.0 的用户第一次升级需要退出程序，下载新版 `todo.exe` 覆盖原文件。[下载最新版](https://github.com/Hunlongyu/todo/releases/latest/download/todo.exe)
+更新直接访问 GitHub Releases 下载地址。遇到限速、连接失败或文件校验失败，会依次尝试 `ghfast.top` 和 `gh-proxy.com`。程序用内置公钥验证发布清单的 Ed25519 签名，并在安装前核对 EXE 的大小和 SHA-256。
+
+v0.2.0 会按旧机制安装，下次启动进入新版。使用 v0.1.0 时需手动覆盖一次 EXE。若曾关闭后台检查，可删除数据目录下的 `automatic-updates.off` 后重新启动。[下载最新版](https://github.com/Hunlongyu/todo/releases/latest/download/todo.exe)
 
 ## 从源码构建
 
@@ -42,4 +44,4 @@ cargo build --release --locked --target x86_64-pc-windows-msvc
 
 ## 发布
 
-GitHub Actions 会在 `main` 分支推送及拉取请求时测试并构建 Windows x64 版本。发布新版本时，更新 `Cargo.toml` 和 `Cargo.lock` 中的项目版本，提交后推送同版本的标签（例如 `v0.1.1`）。工作流会创建 GitHub Release，上传 `todo.exe`、`SHA256SUMS.txt` 和供客户端检查版本的 `update.json`。
+GitHub Actions 会在 `main` 分支推送及拉取请求时测试并构建 Windows x64 版本。发布时更新项目版本并推送同版本标签（例如 `v0.2.1`）。标签工作流使用仓库密钥 `TODO_UPDATE_ED25519` 为清单签名，与客户端内置的 `assets/update-key.hex` 公钥核对后，发布 `todo.exe`、`SHA256SUMS.txt` 和 `update.json`。
