@@ -18,11 +18,65 @@ impl UpdatePanel {
             UpdateStatus::Available(_)
                 | UpdateStatus::Installing
                 | UpdateStatus::Installed(_)
-                | UpdateStatus::Failed(_)
+                | UpdateStatus::InstallFailed(_)
         )
     }
 
-    pub(super) fn button(&mut self, ui: &mut Ui<'_>) {
+    pub(super) fn settings_row(&mut self, ui: &mut Ui<'_>) {
+        ui.row().w_fill().items_center().gap(8).children(|ui| {
+            ui.column().w_fill().gap(2).children(|ui| {
+                ui.text(concat!("当前版本 v", env!("CARGO_PKG_VERSION")));
+                match self.updater.status() {
+                    UpdateStatus::Current => {
+                        ui.text("已是最新版本").text_sm().muted();
+                    }
+                    UpdateStatus::Available(version) => {
+                        ui.text(format_args!("发现新版本 v{version}"))
+                            .text_sm()
+                            .muted()
+                            .w_fill();
+                    }
+                    UpdateStatus::CheckFailed(error) => {
+                        let color = ui.theme().danger;
+                        ui.text("检查失败，请重试")
+                            .text_sm()
+                            .text_color(color)
+                            .tooltip(error);
+                    }
+                    UpdateStatus::InstallFailed(error) => {
+                        let color = ui.theme().danger;
+                        ui.text("更新失败，请重试")
+                            .text_sm()
+                            .text_color(color)
+                            .tooltip(error);
+                    }
+                    _ => {}
+                }
+            });
+            if self.visible() {
+                ui.key("settings-install", |ui| self.install_button(ui, false));
+            } else {
+                let checking = matches!(self.updater.status(), UpdateStatus::Checking);
+                let label = if checking {
+                    "正在检查…"
+                } else {
+                    "检查更新"
+                };
+                if ui
+                    .button(label)
+                    .small()
+                    .outline()
+                    .loading(checking)
+                    .clicked()
+                {
+                    self.updater.check(ui.waker());
+                    ui.request_repaint();
+                }
+            }
+        });
+    }
+
+    pub(super) fn install_button(&mut self, ui: &mut Ui<'_>, icon_only: bool) {
         let (icon, label, tip, busy) = match self.updater.status() {
             UpdateStatus::Available(version) => (
                 Icon::DownloadLine,
@@ -36,7 +90,7 @@ impl UpdatePanel {
                 "正在下载并安装更新，完成后重启".into(),
                 true,
             ),
-            UpdateStatus::Failed(error) => (
+            UpdateStatus::InstallFailed(error) => (
                 Icon::Refresh,
                 "重试更新",
                 format!("{error}。点击重试更新"),
@@ -53,17 +107,18 @@ impl UpdatePanel {
             },
             _ => return,
         };
-        if ui
+        let button = ui
             .button(label)
             .icon(icon)
-            .icon_only()
             .small()
-            .ghost()
             .loading(busy)
-            .aria_label(label)
-            .tooltip(tip)
-            .clicked()
-        {
+            .tooltip(tip);
+        let button = if icon_only {
+            button.icon_only().ghost().aria_label(label)
+        } else {
+            button.outline()
+        };
+        if button.clicked() {
             if self.restart_error.is_some() {
                 self.restart_error = None;
             } else {

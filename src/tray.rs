@@ -12,6 +12,7 @@ const ICON_ID: u32 = 1;
 const TRAY_EVENT: u32 = WM_APP + 0x510;
 const HIDE_MINIMIZED: u32 = WM_APP + 0x511;
 pub(crate) const OPEN_WINDOW: u32 = WM_APP + 0x512;
+const EXIT_FROM_TRAY: u32 = WM_APP + 0x513;
 
 thread_local! {
     static ENABLED: Cell<bool> = const { Cell::new(false) };
@@ -59,7 +60,9 @@ fn ensure_icon(hwnd: HWND) -> bool {
     if icon.hIcon.is_null() {
         icon.hIcon = unsafe { LoadIconW(std::ptr::null_mut(), IDI_APPLICATION) };
     }
-    for (dest, ch) in icon.szTip.iter_mut().zip("todo".encode_utf16()) {
+    let tip = concat!(env!("CARGO_PKG_NAME"), "\r\nv", env!("CARGO_PKG_VERSION"));
+    let capacity = icon.szTip.len() - 1;
+    for (dest, ch) in icon.szTip[..capacity].iter_mut().zip(tip.encode_utf16()) {
         *dest = ch;
     }
     if unsafe { Shell_NotifyIconW(NIM_ADD, &icon) } == 0 {
@@ -114,7 +117,7 @@ fn menu(hwnd: HWND, point: POINT) {
         match command {
             1 => show(hwnd),
             2 => {
-                PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                PostMessageW(hwnd, EXIT_FROM_TRAY, 0, 0);
             }
             _ => {
                 Shell_NotifyIconW(NIM_SETFOCUS, &icon_data(hwnd));
@@ -142,6 +145,14 @@ unsafe extern "system" fn tray_proc(
             if pos.flags & SWP_SHOWWINDOW != 0 {
                 pos.flags = (pos.flags & !SWP_SHOWWINDOW) | SWP_NOACTIVATE;
             }
+        }
+        WM_CLOSE if ENABLED.get() => {
+            // Follow the minimize button, including its taskbar fallback if Explorer is unavailable.
+            return unsafe { SendMessageW(hwnd, WM_SYSCOMMAND, SC_MINIMIZE as WPARAM, 0) };
+        }
+        EXIT_FROM_TRAY => {
+            // Let CPUI save pending edits and decide whether the window can close.
+            return unsafe { DefSubclassProc(hwnd, WM_CLOSE, 0, 0) };
         }
         WM_SYSCOMMAND if wp & 0xfff0 == SC_MINIMIZE as usize && ENABLED.get() => {
             if ensure_icon(hwnd) {
@@ -204,4 +215,44 @@ unsafe extern "system" fn tray_proc(
         _ => {}
     }
     unsafe { DefSubclassProc(hwnd, msg, wp, lp) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ptr::null_mut;
+
+    #[test]
+    fn close_keeps_the_window_alive_until_tray_quit_or_the_option_is_disabled() {
+        for exit_message in [EXIT_FROM_TRAY, WM_CLOSE] {
+            unsafe {
+                let hwnd = CreateWindowExW(
+                    0,
+                    w!("STATIC"),
+                    null(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    HWND_MESSAGE,
+                    null_mut(),
+                    null_mut(),
+                    null(),
+                );
+                assert!(!hwnd.is_null());
+                install(hwnd, false, true);
+                // A message-only window exercises our real subclass without using the desktop tray.
+                ICON_PRESENT.set(true);
+                SendMessageW(hwnd, WM_CLOSE, 0, 0);
+                assert_ne!(IsWindow(hwnd), 0);
+                ICON_PRESENT.set(false);
+                if exit_message == WM_CLOSE {
+                    set_enabled(false);
+                }
+                SendMessageW(hwnd, exit_message, 0, 0);
+                assert_eq!(IsWindow(hwnd), 0);
+            }
+        }
+    }
 }

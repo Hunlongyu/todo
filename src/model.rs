@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 pub const INBOX_ID: u64 = 1;
 const SCHEMA_VERSION: u32 = 2;
+const LAST_LIST_FILE: &str = "last-list.json";
 static TEMP_NUMBER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -207,6 +208,7 @@ fn required_text(text: &str) -> io::Result<String> {
 pub struct Store {
     path: PathBuf,
     data: Data,
+    last_list: View,
     // Compare the actual bytes so a changed or damaged file is never silently overwritten.
     last_bytes: Option<Vec<u8>>,
 }
@@ -220,11 +222,36 @@ impl Store {
             Some(bytes) => Data::decode(bytes)?,
             None => Data::default(),
         };
+        let last_list = fs::read(path.with_file_name(LAST_LIST_FILE))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .filter(|view| match view {
+                View::List(id) => data.lists.iter().any(|list| list.id == *id),
+                View::Important => true,
+                View::Search(_) => false,
+            })
+            .unwrap_or(View::List(INBOX_ID));
         Ok(Self {
             path,
             data,
+            last_list,
             last_bytes,
         })
+    }
+
+    pub fn last_list(&self) -> &View {
+        &self.last_list
+    }
+
+    pub fn remember_list(&mut self, view: &View) -> io::Result<()> {
+        if *view == self.last_list || matches!(view, View::Search(_)) {
+            return Ok(());
+        }
+        let bytes = serde_json::to_vec(view)?;
+        atomic_write(&self.path.with_file_name(LAST_LIST_FILE), &bytes, true)
+            .map_err(|err| io::Error::new(err.kind(), format!("无法记住当前列表：{err}")))?;
+        self.last_list = view.clone();
+        Ok(())
     }
 
     pub fn tasks(&self) -> &[Task] {
@@ -441,6 +468,31 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn stale_or_unreadable_list_selection_falls_back_without_changing_tasks() {
+        let scratch = Scratch::new();
+        let mut store = Store::open(&scratch.0).unwrap();
+        let list = store.add_list("量子").unwrap();
+        store.remember_list(&View::List(list)).unwrap();
+        store.add_task("保留的任务", list, false).unwrap();
+        store.delete_list(list).unwrap();
+        let tasks = fs::read(scratch.0.join("tasks.json")).unwrap();
+        assert_eq!(
+            Store::open(&scratch.0).unwrap().last_list(),
+            &View::List(INBOX_ID)
+        );
+
+        fs::write(scratch.0.join(LAST_LIST_FILE), b"{").unwrap();
+        let mut reopened = Store::open(&scratch.0).unwrap();
+        assert_eq!(reopened.last_list(), &View::List(INBOX_ID));
+        reopened.remember_list(&View::Important).unwrap();
+        assert_eq!(
+            Store::open(&scratch.0).unwrap().last_list(),
+            &View::Important
+        );
+        assert_eq!(fs::read(scratch.0.join("tasks.json")).unwrap(), tasks);
     }
 
     #[test]

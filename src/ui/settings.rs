@@ -1,3 +1,4 @@
+use super::UpdatePanel;
 use crate::desktop::{self, DesktopPreferences};
 use cpui::Ui;
 
@@ -28,22 +29,30 @@ impl SettingsPanel {
         }
     }
 
-    pub(super) fn dialog(&mut self, ui: &mut Ui<'_>) {
+    pub(super) fn dialog(&mut self, ui: &mut Ui<'_>, updates: &mut UpdatePanel) {
         ui.dialog(DIALOG_ID).title("设置").children(|ui| {
             if let Some(preferences) = &self.preferences {
                 let mut minimize = preferences.minimize_to_tray;
                 let mut autostart = preferences.autostart;
                 let mut result = None;
-                if ui.switch(&mut minimize, "最小化到托盘").changed() {
-                    result = Some(desktop::set_minimize_to_tray(minimize));
-                }
-                if ui.switch(&mut autostart, "开机自启").changed() {
-                    result = Some(desktop::set_autostart(autostart));
-                }
-                ui.text("开启自启后，登录 Windows 时应用会进入托盘。")
-                    .text_sm()
-                    .muted()
-                    .w_fill();
+                ui.column().w_fill().gap(4).children(|ui| {
+                    if ui.switch(&mut minimize, "最小化到托盘").changed() {
+                        result = Some(desktop::set_minimize_to_tray(minimize));
+                    }
+                    ui.text("开启后，关闭窗口也会进入托盘。右键托盘图标可退出。")
+                        .text_sm()
+                        .muted()
+                        .w_fill();
+                });
+                ui.column().w_fill().gap(4).children(|ui| {
+                    if ui.switch(&mut autostart, "开机自启").changed() {
+                        result = Some(desktop::set_autostart(autostart));
+                    }
+                    ui.text("开启自启后，登录 Windows 时应用会进入托盘。")
+                        .text_sm()
+                        .muted()
+                        .w_fill();
+                });
 
                 if let Some(saved) = result {
                     self.reload();
@@ -57,6 +66,7 @@ impl SettingsPanel {
                 let color = ui.theme().danger;
                 ui.text(error).text_sm().text_color(color).w_fill();
             }
+            updates.settings_row(ui);
             ui.row().w_fill().justify_end().gap(8).children(|ui| {
                 if self.preferences.is_none() && ui.button("重试").small().ghost().clicked() {
                     self.reload();

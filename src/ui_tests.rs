@@ -1,7 +1,8 @@
 use super::{model::Store, ui};
-use cpui::accesskit::Role;
+use cpui::accesskit::{Point, Rect, Role};
 use cpui::{Context, Key, Offscreen};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 struct Screen {
     app: ui::TodoApp,
@@ -32,10 +33,27 @@ impl Screen {
     }
 
     fn frame(&mut self) {
-        self.context.frame(&mut self.surface, &mut self.app);
+        // Run the requested redraws before interacting with a settled control.
+        for _ in 0..32 {
+            if !self.tick() {
+                break;
+            }
+        }
     }
 
-    fn click(&mut self, label: &str) {
+    fn tick(&mut self) -> bool {
+        let now = self.context.input.time.get_or_insert_with(Instant::now);
+        *now += Duration::from_millis(16);
+        self.context.frame(&mut self.surface, &mut self.app).repaint
+    }
+
+    fn reopen(&mut self) {
+        self.app = ui::TodoApp::new(Store::open(&self.directory).unwrap());
+        self.context = Context::new(ui::theme());
+        self.frame();
+    }
+
+    fn bounds(&self, label: &str) -> Rect {
         let nodes = self.context.accessibility().nodes;
         let node = nodes
             .iter()
@@ -63,17 +81,48 @@ impl Screen {
                         .collect::<Vec<_>>()
                 )
             });
-        let bounds = node.bounds().expect("widget has bounds");
-        let center = (
-            ((bounds.x1 + bounds.x0) * 0.5) as f32,
-            ((bounds.y1 + bounds.y0) * 0.5) as f32,
-        );
-        self.context.input.pointer = Some(center);
+        node.bounds().expect("widget has bounds")
+    }
+
+    fn center(&self, label: &str) -> Point {
+        let bounds = self.bounds(label);
+        Point::new((bounds.x0 + bounds.x1) / 2.0, (bounds.y0 + bounds.y1) / 2.0)
+    }
+
+    fn click(&mut self, label: &str) {
+        self.click_at(self.center(label));
+    }
+
+    fn click_at(&mut self, point: Point) {
+        self.context.input.pointer = Some((point.x as f32, point.y as f32));
         (self.context.input.pressed, self.context.input.down) = (true, true);
         self.frame();
         (self.context.input.released, self.context.input.down) = (true, false);
         self.frame();
         self.frame();
+    }
+
+    fn key(&mut self, key: Key) {
+        self.context.input.keys.push(key);
+        self.frame();
+        self.frame();
+    }
+
+    fn visible(&self, label: &str) -> bool {
+        self.context
+            .accessibility()
+            .nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some(label))
+    }
+
+    fn focused_label(&self) -> Option<String> {
+        let tree = self.context.accessibility();
+        tree.nodes
+            .iter()
+            .find(|(id, _)| *id == tree.focus)
+            .and_then(|(_, node)| node.label())
+            .map(str::to_owned)
     }
 
     fn submit(&mut self, text: &str) {
@@ -123,6 +172,294 @@ fn narrow_navigation_returns_to_single_list() {
 }
 
 #[test]
+fn reopening_restores_the_selected_list_after_creation_rename_or_search() {
+    let mut screen = Screen::new(960.0, "remember-list");
+    screen.click("添加任务");
+    screen.submit("默认列表的任务");
+    screen.click("新建列表");
+    screen.submit("量子");
+    screen.click("添加任务");
+    screen.submit("量子的任务");
+    screen.reopen();
+    assert!(screen.visible("完成：量子的任务") && !screen.visible("完成：默认列表的任务"));
+
+    screen.click("任务");
+    screen.reopen();
+    assert!(screen.visible("完成：默认列表的任务") && !screen.visible("完成：量子的任务"));
+    screen.click("量子");
+    screen.click("列表选项：量子");
+    screen.click("重命名列表");
+    screen.key(Key::SelectAll);
+    screen.submit("量子笔记");
+    screen.click("搜索任务");
+    screen.submit("默认列表");
+    assert!(screen.visible("完成：默认列表的任务"));
+    screen.reopen();
+    assert!(screen.visible("量子笔记") && screen.visible("完成：量子的任务"));
+    assert!(!screen.visible("完成：默认列表的任务"));
+    screen.click("标为重要：量子的任务");
+    screen.click("重要");
+    screen.reopen();
+    screen.click("添加任务");
+    screen.submit("重要列表的任务");
+    let store = Store::open(&screen.directory).unwrap();
+    assert!(store.tasks().last().unwrap().starred);
+}
+
+#[test]
+fn drawer_covers_the_left_edge_and_both_corners_of_the_client_area() {
+    for (width, panel_width) in [(320, 237), (400, 280), (720, 280)] {
+        let mut screen = Screen::new(width as f32, "drawer-edges");
+        screen.click("打开导航");
+        let image = screen.surface.snapshot();
+        let pixel = |x: usize, y: usize| image.pixels[y * image.width as usize + x];
+        let middle = image.height as usize / 2;
+        let bottom = image.height as usize - 1;
+        let right = image.width as usize - 1;
+        let rail = pixel(20, middle);
+        for y in [0, middle, bottom] {
+            assert_eq!(pixel(0, y), rail, "left gutter at ({width}, {y})");
+        }
+        for x in [20, panel_width - 2] {
+            assert_eq!(pixel(x, 0), rail, "top gutter at width {width}");
+            assert_eq!(pixel(x, bottom), rail, "bottom gutter at width {width}");
+        }
+        assert_ne!(pixel(panel_width + 1, 0), rail);
+        assert_ne!(pixel(right, middle), rail, "missing outside scrim");
+        let search = screen.bounds("搜索任务");
+        let footer = screen.bounds("新建列表");
+        assert!(search.y0 > 0.0 && search.y1 < footer.y0);
+        assert!(footer.y0 > middle as f64 && footer.y1 <= f64::from(image.height));
+    }
+}
+
+#[test]
+fn navigation_slides_from_the_edge_reverses_and_respects_reduced_motion() {
+    fn panel_sample(screen: &Screen) -> (usize, u32) {
+        let image = screen.surface.snapshot();
+        let bottom = (image.height as usize - 1) * image.width as usize;
+        // The bottom row contains only the drawer and the uncovered backdrop.
+        let row = &image.pixels[bottom..];
+        let width = row
+            .iter()
+            .rposition(|pixel| pixel != row.last().unwrap())
+            .map_or(0, |x| x + 1);
+        (width, row[0])
+    }
+
+    for motion in [0.18, 0.0] {
+        let mut screen = Screen::new(400.0, "drawer-motion");
+        screen.context.set_theme(cpui::Theme {
+            motion,
+            ..ui::theme()
+        });
+        screen.frame();
+        assert_eq!(panel_sample(&screen).0, 0);
+        let opener = screen.center("打开导航");
+        screen.context.input.pointer = Some((opener.x as f32, opener.y as f32));
+        (screen.context.input.pressed, screen.context.input.down) = (true, true);
+        screen.tick();
+        (screen.context.input.released, screen.context.input.down) = (true, false);
+        screen.tick();
+        screen.tick();
+        let (first, opening_color) = panel_sample(&screen);
+        screen.tick();
+        let next = panel_sample(&screen).0;
+        if motion > 0.0 {
+            assert!(
+                0 < first && first < next && next < 280,
+                "opening: {first}, {next}"
+            );
+        } else {
+            assert_eq!((first, next), (280, 280));
+        }
+        screen.context.input.keys.push(Key::Escape);
+        screen.tick();
+        let closing = panel_sample(&screen).0;
+        screen.tick();
+        if motion > 0.0 {
+            assert!(closing > 0 && panel_sample(&screen).0 < closing);
+        } else {
+            assert_eq!(closing, 0);
+        }
+        screen.frame();
+        assert_eq!(panel_sample(&screen).0, 0);
+        screen.click("打开导航");
+        assert_eq!(panel_sample(&screen), (280, opening_color));
+    }
+}
+
+#[test]
+fn compact_summary_counts_unfinished_tasks_across_lists_at_minimum_window_size() {
+    let mut screen = Screen::new(320.0, "drawer-summary");
+    screen.surface = Offscreen::new(320.0, 320.0, 1.0).unwrap();
+    screen.frame();
+    screen.click("添加任务");
+    screen.submit("去书店");
+    screen.click("打开导航");
+    let search = screen.bounds("搜索任务");
+    let footer = screen.bounds("新建列表");
+    assert!(search.y0 >= 0.0 && search.y1 < footer.y0 && footer.y1 <= 320.0);
+    screen.click("新建列表");
+    screen.submit("购物");
+    screen.click("添加任务");
+    screen.submit("买橙子");
+    screen.click("标为重要：买橙子");
+
+    for (expected, list, task) in [(2, "任务", "去书店"), (1, "购物", "买橙子")] {
+        screen.click("打开导航");
+        let tree = screen.context.accessibility();
+        let summary = format!("{expected} 项待完成");
+        for text in ["本地待办", summary.as_str()] {
+            assert!(
+                tree.nodes
+                    .iter()
+                    .any(|(_, n)| n.value() == Some(text) || n.label() == Some(text)),
+                "missing {text}"
+            );
+        }
+        // At minimum height a custom row starts below the scroll viewport.
+        if screen.bounds(list).y1 > footer.y0 {
+            let point = screen.center("任务");
+            screen.context.input.pointer = Some((point.x as f32, point.y as f32));
+            screen.context.input.scroll = 120.0;
+            screen.frame();
+            screen.frame();
+        }
+        assert!(screen.bounds(list).y1 <= footer.y0);
+        screen.click(list);
+        screen.click(&format!("完成：{task}"));
+    }
+    screen.click("打开导航");
+    assert!(
+        screen
+            .context
+            .accessibility()
+            .nodes
+            .iter()
+            .any(|(_, n)| n.value() == Some("0 项待完成") || n.label() == Some("0 项待完成"))
+    );
+}
+
+#[test]
+fn escape_restores_the_opener_and_scrim_click_never_stars_the_task_behind_it() {
+    let mut screen = Screen::new(480.0, "drawer-dismiss");
+    screen.click("添加任务");
+    screen.submit("保持原状");
+    let star = screen.center("标为重要：保持原状");
+    screen.click("打开导航");
+    for _ in 0..7 {
+        screen.key(Key::Tab);
+        let focus = screen.focused_label();
+        assert!(
+            matches!(
+                focus.as_deref(),
+                Some("收起导航" | "搜索任务" | "任务" | "重要" | "新建列表" | "设置")
+            ),
+            "focus outside navigation: {focus:?}"
+        );
+    }
+    screen.key(Key::Escape);
+    assert!(!screen.visible("收起导航"));
+    assert_eq!(screen.focused_label().as_deref(), Some("打开导航"));
+    screen.key(Key::Space);
+    assert!(screen.visible("收起导航"));
+    screen.click_at(Point::new(150.0, 450.0));
+    assert!(screen.visible("收起导航"));
+    screen.click_at(star);
+    assert!(screen.visible("打开导航") && !screen.visible("收起导航"));
+    assert!(!Store::open(&screen.directory).unwrap().tasks()[0].starred);
+    screen.click("打开导航");
+    screen.click("收起导航");
+    assert!(screen.visible("打开导航") && !screen.visible("收起导航"));
+}
+
+#[test]
+fn typing_in_drawer_search_keeps_the_first_character_and_keyboard_focus() {
+    let mut screen = Screen::new(400.0, "drawer-search");
+    screen.click("添加任务");
+    screen.submit("订票");
+    screen.submit("读书");
+    screen.click("打开导航");
+    assert!(
+        screen
+            .context
+            .accessibility()
+            .nodes
+            .iter()
+            .any(|(_, node)| node.role() == Role::TextInput && node.label() == Some("搜索任务"))
+    );
+    screen.click("搜索任务");
+    screen.context.input.text.push('订');
+    screen.frame();
+    screen.frame();
+    assert_eq!(screen.focused_label().as_deref(), Some("搜索任务"));
+    assert!(screen.visible("完成：订票") && !screen.visible("完成：读书"));
+    screen.context.input.text.push('票');
+    screen.frame();
+    screen.frame();
+    let tree = screen.context.accessibility();
+    let input = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
+    assert_eq!(input.1.value(), Some("订票"));
+}
+
+#[test]
+fn narrow_drawer_list_dialogs_create_and_rename_the_selected_list() {
+    let mut screen = Screen::new(400.0, "drawer-edit");
+    screen.click("打开导航");
+    screen.click("新建列表");
+    screen.submit("读书");
+    screen.click("添加任务");
+    screen.submit("整理笔记");
+    screen.click("打开导航");
+    screen.click("列表选项：读书");
+    screen.click("重命名列表");
+    screen.key(Key::SelectAll);
+    screen.submit("阅读");
+    let store = Store::open(&screen.directory).unwrap();
+    let task = &store.tasks()[0];
+    assert_eq!(task.title, "整理笔记");
+    assert_eq!(store.list_name(task.list_id), "阅读");
+}
+
+#[test]
+fn navigating_away_from_a_task_title_editor_preserves_its_edit() {
+    let mut screen = Screen::new(400.0, "drawer-edit-task");
+    screen.click("添加任务");
+    screen.submit("旧标题");
+    screen.click("更多操作：旧标题");
+    screen.click("编辑标题");
+    screen.key(Key::SelectAll);
+    screen.context.input.text.push_str("新标题");
+    screen.frame();
+    screen.click("打开导航");
+    screen.click("重要");
+    assert_eq!(
+        Store::open(&screen.directory).unwrap().tasks()[0].title,
+        "新标题"
+    );
+}
+
+#[test]
+fn resizing_an_open_drawer_restores_the_desktop_sidebar_and_a_closed_narrow_view() {
+    let mut screen = Screen::new(400.0, "drawer-resize");
+    screen.click("打开导航");
+    screen.surface = Offscreen::new(960.0, 680.0, 1.0).unwrap();
+    screen.frame();
+    screen.frame();
+    assert!(screen.visible("任务") && screen.visible("新建列表"));
+    assert!(!screen.visible("收起导航") && !screen.visible("打开导航"));
+    screen.click("重要");
+    screen.surface = Offscreen::new(400.0, 680.0, 1.0).unwrap();
+    screen.frame();
+    screen.frame();
+    assert!(screen.visible("打开导航") && !screen.visible("新建列表"));
+    screen.click("添加任务");
+    screen.submit("宽窄切换后");
+    assert!(Store::open(&screen.directory).unwrap().tasks()[0].starred);
+}
+
+#[test]
 fn custom_list_menus_move_a_task_and_keep_its_identity() {
     let mut screen = Screen::new(1000.0, "lists");
     screen.click("新建列表");
@@ -168,8 +505,15 @@ fn first_task_sits_directly_below_window_controls_at_both_widths() {
             .find(|(_, node)| node.label() == Some("完成：确认稿件"))
             .unwrap();
         let bounds = checkbox.1.bounds().unwrap();
+        // The Windows title bar is outside the client area. Only the narrow
+        // window has a navigation button between it and the first task.
+        let content_top = if width <= 720.0 {
+            screen.bounds("打开导航").y1
+        } else {
+            0.0
+        };
         assert!(
-            (32.0..80.0).contains(&bounds.y0),
+            (0.0..24.0).contains(&(bounds.y0 - content_top)),
             "first task at y={}",
             bounds.y0
         );
@@ -236,6 +580,18 @@ fn desktop_preferences_are_reachable_in_sidebar_and_narrow_drawer() {
             screen.click("打开导航");
         }
         screen.click("设置");
+        assert!(
+            screen
+                .context
+                .accessibility()
+                .nodes
+                .iter()
+                .any(|(_, node)| {
+                    node.value() == Some(concat!("当前版本 v", env!("CARGO_PKG_VERSION")))
+                })
+        );
+        let check = screen.bounds("检查更新");
+        assert!(check.x0 >= 0.0 && check.x1 <= width as f64 && check.y1 <= 320.0);
         let toggled = |screen: &Screen, label: &str| {
             let tree = screen.context.accessibility();
             let node = tree

@@ -24,10 +24,11 @@ pub enum UpdateStatus {
     Idle,
     Checking,
     Current,
+    CheckFailed(String),
     Available(String),
     Installing,
     Installed(String),
-    Failed(String),
+    InstallFailed(String),
 }
 
 #[derive(Clone, Deserialize)]
@@ -140,26 +141,33 @@ impl Updater {
                 }
                 Err(error) => self.fail(error),
             }
-        } else if self.check_enabled
-            && Instant::now() >= self.next_check
-            && matches!(self.status, UpdateStatus::Idle | UpdateStatus::Current)
-        {
-            self.next_check = Instant::now() + CHECK_INTERVAL;
-            self.status = UpdateStatus::Checking;
-            self.spawn(waker, || {
-                update_http::manifest(|bytes| {
-                    available_release(bytes, env!("CARGO_PKG_VERSION"), PUBLIC_KEY)
-                })
-                .map(Reply::Checked)
-            });
+        } else if self.check_enabled && Instant::now() >= self.next_check {
+            self.check(waker);
         }
+    }
+
+    pub fn check(&mut self, waker: Waker) {
+        if !matches!(
+            self.status,
+            UpdateStatus::Idle | UpdateStatus::Current | UpdateStatus::CheckFailed(_)
+        ) {
+            return;
+        }
+        self.next_check = Instant::now() + CHECK_INTERVAL;
+        self.status = UpdateStatus::Checking;
+        self.spawn(waker, || {
+            update_http::manifest(|bytes| {
+                available_release(bytes, env!("CARGO_PKG_VERSION"), PUBLIC_KEY)
+            })
+            .map(Reply::Checked)
+        });
     }
 
     pub fn install(&mut self, waker: Waker) {
         if self.receiver.is_some()
             || !matches!(
                 self.status,
-                UpdateStatus::Available(_) | UpdateStatus::Failed(_)
+                UpdateStatus::Available(_) | UpdateStatus::InstallFailed(_)
             )
         {
             return;
@@ -204,11 +212,10 @@ impl Updater {
     }
 
     fn fail(&mut self, error: io::Error) {
-        // An offline startup stays quiet. Only a requested installation offers a retry.
-        self.status = if self.offer.is_some() {
-            UpdateStatus::Failed(error.to_string())
+        self.status = if matches!(self.status, UpdateStatus::Checking) {
+            UpdateStatus::CheckFailed(error.to_string())
         } else {
-            UpdateStatus::Idle
+            UpdateStatus::InstallFailed(error.to_string())
         };
     }
 
@@ -268,6 +275,37 @@ mod tests {
                 available_release(&serde_json::to_vec(&changed).unwrap(), "1.0.0", &key).is_err()
             );
         }
+    }
+
+    #[test]
+    fn manual_check_works_with_background_checks_off_and_retries_after_failure() {
+        let mut updates = Updater {
+            check_enabled: false,
+            next_check: Instant::now() + CHECK_INTERVAL,
+            ..Updater::default()
+        };
+        let waker = Waker::new(|| {});
+        updates.poll(waker.clone());
+        assert_eq!(updates.status(), &UpdateStatus::Idle);
+
+        for (reply, expected) in [
+            (
+                Err(io::Error::other("离线")),
+                UpdateStatus::CheckFailed("离线".into()),
+            ),
+            (Ok(Reply::Checked(None)), UpdateStatus::Current),
+        ] {
+            updates.check(waker.clone());
+            assert_eq!(updates.status(), &UpdateStatus::Checking);
+            // Keep the same in-flight request when the button is activated again.
+            let (tx, rx) = mpsc::channel();
+            updates.receiver = Some(rx);
+            updates.check(waker.clone());
+            tx.send(reply).unwrap();
+            updates.poll(waker.clone());
+            assert_eq!(updates.status(), &expected);
+        }
+        assert!(updates.offer.is_none() && updates.receiver.is_none());
     }
 
     #[test]
