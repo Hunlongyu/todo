@@ -571,9 +571,12 @@ fn only_an_available_update_shows_an_icon_and_the_draft_survives_its_click() {
 
 #[test]
 fn desktop_preferences_are_reachable_in_sidebar_and_narrow_drawer() {
-    for width in [320.0, 960.0] {
+    for (width, height) in [(320.0, 320.0), (960.0, 320.0), (960.0, 680.0)] {
         let mut screen = Screen::new(width, "desktop-settings");
-        screen.surface = Offscreen::new(width, 320.0, 1.0).unwrap();
+        screen.surface = Offscreen::new(width, height, 1.0).unwrap();
+        screen.frame();
+        screen.click("添加任务");
+        screen.context.input.text.push_str("切换前的草稿");
         screen.frame();
 
         if width < 720.0 {
@@ -591,7 +594,7 @@ fn desktop_preferences_are_reachable_in_sidebar_and_narrow_drawer() {
                 })
         );
         let check = screen.bounds("检查更新");
-        assert!(check.x0 >= 0.0 && check.x1 <= width as f64 && check.y1 <= 320.0);
+        assert!(check.x0 >= 0.0 && check.x1 <= width as f64 && check.y1 <= height as f64);
         let toggled = |screen: &Screen, label: &str| {
             let tree = screen.context.accessibility();
             let node = tree
@@ -605,11 +608,11 @@ fn desktop_preferences_are_reachable_in_sidebar_and_narrow_drawer() {
                 bounds.x0 >= 0.0
                     && bounds.y0 >= 0.0
                     && bounds.x1 <= width as f64
-                    && bounds.y1 <= 320.0
+                    && bounds.y1 <= height as f64
             );
             node.toggled()
         };
-        for label in ["最小化到托盘", "开机自启"] {
+        for label in ["最小化到托盘", "开机自启", "便携模式"] {
             assert_eq!(
                 toggled(&screen, label),
                 Some(cpui::accesskit::Toggled::False)
@@ -620,12 +623,29 @@ fn desktop_preferences_are_reachable_in_sidebar_and_narrow_drawer() {
                 Some(cpui::accesskit::Toggled::True)
             );
         }
+        assert!(
+            screen
+                .context
+                .accessibility()
+                .nodes
+                .iter()
+                .any(|(_, node)| {
+                    node.value()
+                        .is_some_and(|text| text.starts_with("下次启动使用程序旁的 data 文件夹"))
+                })
+        );
         screen.click("完成");
+        screen.click("添加任务");
+        screen.submit("");
+        assert_eq!(
+            Store::open(&screen.directory).unwrap().tasks()[0].title,
+            "切换前的草稿"
+        );
         if width < 720.0 {
             screen.click("打开导航");
         }
         screen.click("设置");
-        for label in ["最小化到托盘", "开机自启"] {
+        for label in ["最小化到托盘", "开机自启", "便携模式"] {
             assert_eq!(
                 toggled(&screen, label),
                 Some(cpui::accesskit::Toggled::True)

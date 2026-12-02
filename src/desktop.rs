@@ -1,3 +1,4 @@
+use crate::model::{self, DataDirectory};
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -8,10 +9,13 @@ use std::{
 pub(crate) struct DesktopPreferences {
     pub minimize_to_tray: bool,
     pub autostart: bool,
+    pub portable: bool,
+    pub portable_active: bool,
 }
 
 struct Environment {
     directory: PathBuf,
+    portable_active: bool,
     executable: PathBuf,
     start_hidden: bool,
 }
@@ -19,9 +23,10 @@ struct Environment {
 const TRAY_PREFERENCE: &str = "minimize-to-tray";
 static ENV: OnceLock<Environment> = OnceLock::new();
 
-pub(crate) fn init(directory: &Path, start_hidden: bool) -> io::Result<()> {
+pub(crate) fn init(directory: &DataDirectory, start_hidden: bool) -> io::Result<()> {
     ENV.set(Environment {
-        directory: directory.to_path_buf(),
+        directory: directory.path.clone(),
+        portable_active: directory.portable,
         executable: std::env::current_exe()?,
         start_hidden,
     })
@@ -62,6 +67,22 @@ pub(crate) fn preferences() -> io::Result<DesktopPreferences> {
     Ok(DesktopPreferences {
         minimize_to_tray: env.directory.join(TRAY_PREFERENCE).try_exists()?,
         autostart: startup::enabled(&env.executable)?,
+        portable: model::portable_enabled(&env.executable)?,
+        portable_active: env.portable_active,
+    })
+}
+
+pub(crate) fn set_portable(enabled: bool) -> io::Result<()> {
+    #[cfg(test)]
+    if ENV.get().is_none() {
+        TEST_PREFS.set(DesktopPreferences {
+            portable: enabled,
+            ..TEST_PREFS.get()
+        });
+        return Ok(());
+    }
+    model::set_portable_mode(&environment()?.executable, enabled, |name| {
+        std::env::var_os(name)
     })
 }
 

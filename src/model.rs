@@ -181,6 +181,19 @@ pub struct DataDirectory {
     pub portable: bool,
 }
 
+impl DataDirectory {
+    pub fn load_store(&self) -> io::Result<Store> {
+        Store::load(&self.path).map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("无法读取本地任务。\n{}\n\n{error}", self.path.display()),
+            )
+        })
+    }
+}
+
+const PORTABLE_MARKER: &str = ".portable";
+
 pub fn open_data_directory() -> io::Result<DataDirectory> {
     data_dir_for(&env::current_exe()?, |name| env::var_os(name))
 }
@@ -200,17 +213,26 @@ fn data_dir_for(
     executable: &Path,
     variable: impl Fn(&str) -> Option<OsString>,
 ) -> io::Result<DataDirectory> {
-    let marker = executable.with_file_name(".portable");
-    let portable = match fs::metadata(&marker) {
-        Ok(metadata) => metadata.is_file(),
-        Err(error) if error.kind() == ErrorKind::NotFound => false,
-        Err(error) => {
-            return Err(io::Error::new(
-                error.kind(),
-                format!("无法检查便携模式标记 {}：{error}", marker.display()),
-            ));
-        }
-    };
+    directory_for_mode(executable, portable_enabled(executable)?, variable)
+}
+
+pub(crate) fn portable_enabled(executable: &Path) -> io::Result<bool> {
+    let marker = executable.with_file_name(PORTABLE_MARKER);
+    match fs::metadata(&marker) {
+        Ok(metadata) => Ok(metadata.is_file()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(io::Error::new(
+            error.kind(),
+            format!("无法检查便携模式标记 {}：{error}", marker.display()),
+        )),
+    }
+}
+
+fn directory_for_mode(
+    executable: &Path,
+    portable: bool,
+    variable: impl Fn(&str) -> Option<OsString>,
+) -> io::Result<DataDirectory> {
     let path = if portable {
         executable.with_file_name("data")
     } else {
@@ -230,6 +252,32 @@ fn data_dir_for(
         path: prepare_directory(&path)?,
         portable,
     })
+}
+
+pub(crate) fn set_portable_mode(
+    executable: &Path,
+    enabled: bool,
+    variable: impl Fn(&str) -> Option<OsString>,
+) -> io::Result<()> {
+    if portable_enabled(executable)? == enabled {
+        return Ok(());
+    }
+    // Check that the next launch can open its tasks before committing the marker change.
+    directory_for_mode(executable, enabled, variable)?.load_store()?;
+    let marker = executable.with_file_name(PORTABLE_MARKER);
+    let result = if enabled {
+        fs::File::create_new(&marker).map(drop)
+    } else {
+        fs::remove_file(&marker)
+    };
+    match result {
+        Ok(()) => Ok(()),
+        Err(_) if portable_enabled(executable)? == enabled => Ok(()),
+        Err(error) => Err(io::Error::new(
+            error.kind(),
+            format!("无法修改便携模式标记 {}：{error}", marker.display()),
+        )),
+    }
 }
 
 fn read_existing(path: &Path) -> io::Result<Option<Vec<u8>>> {
@@ -525,9 +573,12 @@ mod tests {
         let executable = folder.join("todo.exe");
         let regular = scratch.0.join("custom");
         let host = |name: &str| (name == "TODO_DATA_DIR").then(|| regular.clone().into_os_string());
-        Store::open(&regular)?.add_task("留在本机", INBOX_ID, false)?;
+        let mut current = Store::open(&regular)?;
+        current.add_task("留在本机", INBOX_ID, false)?;
 
-        fs::write(folder.join(".portable"), [])?;
+        set_portable_mode(&executable, true, host)?;
+        assert_eq!(fs::read(folder.join(".portable"))?, b"");
+        current.add_task("切换待生效时添加", INBOX_ID, false)?;
         let portable = data_dir_for(&executable, host)?;
         assert!(portable.portable);
         assert_eq!(portable.path, folder.join("data").canonicalize()?);
@@ -543,11 +594,48 @@ mod tests {
         let reopened = Store::load(&data_dir_for(&executable, |_| None)?.path)?;
         assert_eq!(reopened.tasks()[0].title, "随身携带");
         assert_eq!(reopened.last_list(), &View::Important);
-        fs::remove_file(moved.join(".portable"))?;
+        set_portable_mode(&executable, false, host)?;
+        assert!(!moved.join(".portable").try_exists()?);
         let ordinary = data_dir_for(&executable, host)?;
         assert!(!ordinary.portable);
         let reopened = Store::load(&ordinary.path)?;
-        assert_eq!(reopened.tasks()[0].title, "留在本机");
+        assert_eq!(reopened.tasks(), current.tasks());
+        assert_eq!(
+            Store::load(&moved.join("data"))?.tasks()[0].title,
+            "随身携带"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn portable_setting_preserves_the_marker_when_the_destination_cannot_open() -> io::Result<()> {
+        let scratch = Scratch::new();
+        let exe = scratch.0.join("todo.exe");
+        let marker = scratch.0.join(".portable");
+        let portable = scratch.0.join("data");
+        let regular = scratch.0.join("custom");
+        let host = |name: &str| (name == "TODO_DATA_DIR").then(|| regular.clone().into_os_string());
+
+        fs::write(&portable, b"keep")?;
+        assert!(set_portable_mode(&exe, true, host).is_err());
+        assert!(!marker.try_exists()?);
+        assert_eq!(fs::read(&portable)?, b"keep");
+        fs::remove_file(portable)?;
+
+        fs::create_dir(&marker)?;
+        assert!(set_portable_mode(&exe, true, host).is_err());
+        assert!(marker.is_dir());
+        fs::remove_dir(&marker)?;
+
+        fs::write(&marker, b"existing marker")?;
+        set_portable_mode(&exe, true, host)?;
+        fs::create_dir(&regular)?;
+        let tasks = regular.join("tasks.json");
+        fs::write(&tasks, b"{")?;
+        assert!(set_portable_mode(&exe, false, host).is_err());
+        assert!(portable_enabled(&exe)?);
+        assert_eq!(fs::read(marker)?, b"existing marker");
+        assert_eq!(fs::read(tasks)?, b"{");
         Ok(())
     }
 
