@@ -90,21 +90,23 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           tag="$GITHUB_REF_NAME"
-          assets=(todo.exe SHA256SUMS.txt update.json)
-          digest=$(sha256sum todo.exe | cut -d ' ' -f1)
-          printf '%s  todo.exe\n' "$digest" | cmp - SHA256SUMS.txt
-          jq -e --arg version "${tag#v}" --arg digest "$digest" --argjson size "$(stat -c %s todo.exe)" \
+          executable=todo.exe
+          assets=("$executable" SHA256SUMS.txt update.json)
+          notes="$RUNNER_TEMP/release-notes.md"
+          bash ../.github/scripts/release-notes.sh "$tag" "$GH_REPO" "$executable" > "$notes"
+          digest=$(sha256sum "$executable" | cut -d ' ' -f1)
+          printf '%s  %s\n' "$digest" "$executable" | cmp - SHA256SUMS.txt
+          jq -e --arg version "${tag#v}" --arg digest "$digest" --argjson size "$(stat -c %s "$executable")" \
             '.version == $version and .size == $size and .sha256 == $digest' update.json >/dev/null
           if draft=$(gh release view "$tag" --json isDraft --jq '.isDraft'); then
             if [[ "$draft" == true ]]; then
               gh release upload "$tag" "${assets[@]}" --clobber
-              gh release edit "$tag" --draft=false
+              gh release edit "$tag" --notes-file "$notes" --draft=false
             else
               # A published version must keep the exact artifacts that passed this build.
               gh release download "$tag" -p todo.exe -p SHA256SUMS.txt -p update.json -D published
               for asset in "${assets[@]}"; do cmp "$asset" "published/$asset"; done
             fi
           else
-            gh release create "$tag" "${assets[@]}" --verify-tag --title "todo $tag" --generate-notes \
-              --notes 'Windows x64 用户可下载 todo.exe，双击即可运行。'
+            gh release create "$tag" "${assets[@]}" --verify-tag --title "todo $tag" --notes-file "$notes"
           fi
