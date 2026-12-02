@@ -2,17 +2,14 @@ name: Windows build and release
 
 on:
   push:
-    branches: [main]
-    tags: ['v*']
-  pull_request:
-    branches: [main]
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
 
 permissions:
   contents: read
 
 jobs:
   build:
-    if: github.event_name != 'push' || !github.event.deleted
+    if: github.event.deleted == false
     runs-on: windows-latest
     env:
       CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
@@ -29,7 +26,7 @@ jobs:
           $project = cargo +stable metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
           $version = ($project.packages | Where-Object name -eq 'todo').version
           if (!$version) { throw 'Missing todo package version' }
-          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne "v$version") {
+          if ($env:GITHUB_REF_NAME -cne "v$version") {
             throw "Expected tag v$version, got $env:GITHUB_REF_NAME"
           }
           "TODO_VERSION=$version" >> $env:GITHUB_ENV
