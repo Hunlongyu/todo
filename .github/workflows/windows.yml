@@ -10,20 +10,39 @@ permissions:
 jobs:
   build:
     if: github.event.deleted == false
-    runs-on: windows-latest
+    name: Build and test Windows ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            executable: todo.exe
+            manifest: update.json
+          - arch: arm64
+            runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            executable: todo-arm64.exe
+            manifest: update-arm64.json
+    runs-on: ${{ matrix.runner }}
     env:
-      CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
+      CARGO_BUILD_TARGET: ${{ matrix.target }}
+      RUSTUP_TOOLCHAIN: stable
+      PACKAGE_ARCH: ${{ matrix.arch }}
+      PACKAGE_EXE: ${{ matrix.executable }}
+      PACKAGE_MANIFEST: ${{ matrix.manifest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Select stable Rust
-        run: rustup toolchain install stable --profile minimal --target x86_64-pc-windows-msvc --no-self-update
+        run: rustup toolchain install stable --profile minimal --target $env:CARGO_BUILD_TARGET --no-self-update
 
       - name: Read package version
         run: |
-          $project = cargo +stable metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+          $project = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
           $version = ($project.packages | Where-Object name -eq 'todo').version
           if (!$version) { throw 'Missing todo package version' }
           if ($env:GITHUB_REF_NAME -cne "v$version") {
@@ -32,27 +51,27 @@ jobs:
           "TODO_VERSION=$version" >> $env:GITHUB_ENV
 
       - name: Test
-        run: cargo +stable test --locked
+        run: cargo test --locked -- --include-ignored
 
       - name: Build Release
-        run: cargo +stable build --locked --release
+        run: cargo build --locked --release
 
       - name: Package executable, checksum and update manifest
         run: |
           New-Item -ItemType Directory -Path package | Out-Null
-          $asset = 'todo.exe'
-          Copy-Item "target/$env:CARGO_BUILD_TARGET/release/todo.exe" "package/$asset"
-          $hash = (Get-FileHash "package/$asset" -Algorithm SHA256).Hash.ToLowerInvariant()
-          [IO.File]::WriteAllText("$PWD/package/SHA256SUMS.txt", "$hash  $asset`n", [Text.Encoding]::ASCII)
+          $exe = "package/$env:PACKAGE_EXE"
+          Copy-Item "target/$env:CARGO_BUILD_TARGET/release/todo.exe" $exe
+          ./.github/scripts/package-portable.ps1 -Architecture $env:PACKAGE_ARCH -Executable $exe -ArchivePath "package/todo-windows-$env:PACKAGE_ARCH-portable.zip"
+          $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
           [ordered]@{
             version = $env:TODO_VERSION
-            size = (Get-Item "package/$asset").Length
+            size = (Get-Item $exe).Length
             sha256 = $hash
-          } | ConvertTo-Json | Set-Content package/update.json -Encoding utf8NoBOM
+          } | ConvertTo-Json | Set-Content "package/$env:PACKAGE_MANIFEST" -Encoding utf8NoBOM
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: todo-windows-x64
+          name: todo-windows-${{ matrix.arch }}
           path: package/
           if-no-files-found: error
           retention-days: 14
@@ -71,37 +90,54 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: todo-windows-x64
+          pattern: todo-windows-*
+          merge-multiple: true
           path: package
 
-      - name: Sign Windows update manifest
+      - name: Sign Windows update manifests
         working-directory: package
         env:
           TODO_UPDATE_ED25519: ${{ secrets.TODO_UPDATE_ED25519 }}
-        run: bash ../.github/scripts/sign-update.sh ../assets/update-key.hex
+        run: |
+          set -euo pipefail
+          for arch in x64 arm64; do
+            bash ../.github/scripts/sign-update.sh ../assets/update-key.hex "$arch"
+          done
 
-      - name: Verify update manifest and publish
+      - name: Verify downloads and publish
         working-directory: package
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          set -euo pipefail
           tag="$GITHUB_REF_NAME"
-          executable=todo.exe
-          assets=("$executable" SHA256SUMS.txt update.json)
+          x64_zip=todo-windows-x64-portable.zip
+          arm64_zip=todo-windows-arm64-portable.zip
+          downloads=(todo.exe "$x64_zip" todo-arm64.exe "$arm64_zip")
+          assets=("${downloads[@]}" SHA256SUMS.txt update.json update-arm64.json)
           notes="$RUNNER_TEMP/release-notes.md"
-          bash ../.github/scripts/release-notes.sh "$tag" "$GH_REPO" "$executable" > "$notes"
-          digest=$(sha256sum "$executable" | cut -d ' ' -f1)
-          printf '%s  %s\n' "$digest" "$executable" | cmp - SHA256SUMS.txt
-          jq -e --arg version "${tag#v}" --arg digest "$digest" --argjson size "$(stat -c %s "$executable")" \
-            '.version == $version and .size == $size and .sha256 == $digest' update.json >/dev/null
+          bash ../.github/scripts/release-notes.sh "$tag" "$GH_REPO" "${downloads[@]}" > "$notes"
+          verify_package() {
+            local executable=$1 portable=$2 manifest=$3 digest
+            digest=$(sha256sum "$executable" | cut -d ' ' -f1)
+            sha256sum --strict --check "$portable.sha256"
+            diff <(printf '.portable\ntodo.exe\n') <(unzip -Z1 "$portable" | LC_ALL=C sort)
+            unzip -p "$portable" todo.exe | cmp - "$executable"
+            unzip -p "$portable" .portable | cmp - /dev/null
+            jq -e --arg version "${tag#v}" --arg digest "$digest" --argjson size "$(stat -c %s "$executable")" \
+              '.version == $version and .size == $size and .sha256 == $digest' "$manifest" >/dev/null
+          }
+          verify_package todo.exe "$x64_zip" update.json
+          verify_package todo-arm64.exe "$arm64_zip" update-arm64.json
+          sha256sum "${downloads[@]}" > SHA256SUMS.txt
           if draft=$(gh release view "$tag" --json isDraft --jq '.isDraft'); then
             if [[ "$draft" == true ]]; then
               gh release upload "$tag" "${assets[@]}" --clobber
               gh release edit "$tag" --notes-file "$notes" --draft=false
             else
               # A published version must keep the exact artifacts that passed this build.
-              gh release download "$tag" -p todo.exe -p SHA256SUMS.txt -p update.json -D published
+              gh release download "$tag" -D published
               for asset in "${assets[@]}"; do cmp "$asset" "published/$asset"; done
             fi
           else

@@ -2,9 +2,10 @@
 
 use std::{io, time::SystemTime};
 
+use crate::update::UpdateTarget;
+
 const RELEASES: &str = "https://github.com/Hunlongyu/todo/releases";
 const MIRRORS: [&str; 3] = ["", "https://gh-proxy.org/", "https://gh-proxy.com/"];
-const MANIFEST: &str = "latest/download/update.json";
 
 // Accept a source only after validation. Some proxies serve HTTP 200 with a
 // login page or a truncated file when their upstream download fails.
@@ -12,7 +13,7 @@ fn from_sources<T>(path: &str, mut attempt: impl FnMut(&str) -> io::Result<T>) -
     let mut last = None;
     // Proxies cache the mutable "latest" redirect independently of GitHub. Share
     // a key for one minute, while leaving immutable versioned assets cacheable.
-    let mirror_query = if path == MANIFEST {
+    let mirror_query = if path.starts_with("latest/download/") {
         let age = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap_or_default();
@@ -34,16 +35,21 @@ fn from_sources<T>(path: &str, mut attempt: impl FnMut(&str) -> io::Result<T>) -
     ))
 }
 
-pub(super) fn manifest<T>(validate: impl Fn(&[u8]) -> io::Result<T>) -> io::Result<T> {
-    from_sources(MANIFEST, |url| validate(&get(url, 8 * 1024)?))
+pub(super) fn manifest<T>(
+    target: UpdateTarget,
+    validate: impl Fn(&[u8]) -> io::Result<T>,
+) -> io::Result<T> {
+    from_sources(target.manifest_path, |url| validate(&get(url, 8 * 1024)?))
 }
 
 pub(super) fn executable(
+    target: UpdateTarget,
     version: &str,
     limit: usize,
     validate: impl Fn(&[u8]) -> io::Result<()>,
 ) -> io::Result<Vec<u8>> {
-    from_sources(&format!("download/v{version}/todo.exe"), |url| {
+    let path = format!("download/v{version}/{}", target.executable);
+    from_sources(&path, |url| {
         let bytes = get(url, limit)?;
         validate(&bytes)?;
         Ok(bytes)
@@ -283,7 +289,7 @@ mod tests {
     #[test]
     fn retries_rate_limits_and_invalid_payloads_in_order() {
         let mut calls = vec![];
-        let value = from_sources("latest/download/update.json", |url| {
+        let value = from_sources(UpdateTarget::ARM64.manifest_path, |url| {
             calls.push(url.to_owned());
             match calls.len() {
                 1 => Err(io::Error::other("HTTP 429")),
@@ -294,7 +300,7 @@ mod tests {
         .unwrap();
         assert_eq!(value, 7);
         assert!(calls[0].starts_with("https://github.com/"));
-        assert!(calls[0].ends_with("/latest/download/update.json"));
+        assert!(calls[0].ends_with("/latest/download/update-arm64.json"));
         assert!(calls[1].starts_with("https://gh-proxy.org/"));
         assert!(calls[2].starts_with("https://gh-proxy.com/"));
         let first_query = calls[1].split_once("?check=").unwrap().1;

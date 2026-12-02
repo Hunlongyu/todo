@@ -3,7 +3,14 @@
 use sha2::{Digest, Sha256};
 use std::io;
 
-pub(super) fn verify(bytes: &[u8], expected_size: usize, expected_sha256: &str) -> io::Result<()> {
+use crate::update::UpdateTarget;
+
+pub(super) fn verify(
+    target: UpdateTarget,
+    bytes: &[u8],
+    expected_size: usize,
+    expected_sha256: &str,
+) -> io::Result<()> {
     if bytes.len() != expected_size {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -17,16 +24,16 @@ pub(super) fn verify(bytes: &[u8], expected_size: usize, expected_sha256: &str) 
             "更新文件 SHA-256 校验失败",
         ));
     }
-    if !is_x64_gui_executable(bytes) {
+    if !is_gui_executable(bytes, target.pe_machine) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "更新文件不是 Windows x64 桌面程序",
+            "更新文件与当前 Windows 程序的架构或可执行格式不符",
         ));
     }
     Ok(())
 }
 
-fn is_x64_gui_executable(bytes: &[u8]) -> bool {
+fn is_gui_executable(bytes: &[u8], machine: u16) -> bool {
     // Offsets below are within bounded DOS, COFF, PE32+ optional and section headers.
     let word = |s: &[u8], i: usize| u16::from_le_bytes([s[i], s[i + 1]]);
     let dword = |s: &[u8], i: usize| u32::from_le_bytes([s[i], s[i + 1], s[i + 2], s[i + 3]]);
@@ -43,7 +50,7 @@ fn is_x64_gui_executable(bytes: &[u8]) -> bool {
     let sections = usize::from(word(pe, 6));
     let optional_size = usize::from(word(pe, 20));
     let characteristics = word(pe, 22);
-    if !pe.starts_with(b"PE\0\0") || word(pe, 4) != 0x8664 || !(1..=96).contains(&sections)
+    if !pe.starts_with(b"PE\0\0") || word(pe, 4) != machine || !(1..=96).contains(&sections)
         || characteristics & 0x2002 != 0x0002 // executable image, not a DLL
         || optional_size < 112 || pe.len() < 24 + optional_size + sections * 40
     {
@@ -156,15 +163,20 @@ mod tests {
         section[39] = 0x20;
 
         let hash = format!("{:x}", Sha256::digest(&exe));
-        verify(&exe, exe.len(), &hash).unwrap();
-        assert!(verify(&exe, exe.len() - 1, &hash).is_err());
-        assert!(verify(&exe, exe.len(), &"0".repeat(64)).is_err());
+        verify(UpdateTarget::X64, &exe, exe.len(), &hash).unwrap();
+        assert!(verify(UpdateTarget::ARM64, &exe, exe.len(), &hash).is_err());
+        assert!(verify(UpdateTarget::X64, &exe, exe.len() - 1, &hash).is_err());
+        assert!(verify(UpdateTarget::X64, &exe, exe.len(), &"0".repeat(64)).is_err());
         for (offset, value) in [(60, 0xff), (68, 0x4c), (87, 0x20), (156, 3), (239, 0)] {
             let mut invalid = exe.clone();
             invalid[offset] = value;
             let hash = format!("{:x}", Sha256::digest(&invalid));
-            assert!(verify(&invalid, invalid.len(), &hash).is_err());
+            assert!(verify(UpdateTarget::X64, &invalid, invalid.len(), &hash).is_err());
         }
+        exe[68..70].copy_from_slice(&0xaa64u16.to_le_bytes());
+        let hash = format!("{:x}", Sha256::digest(&exe));
+        verify(UpdateTarget::ARM64, &exe, exe.len(), &hash).unwrap();
+        assert!(verify(UpdateTarget::X64, &exe, exe.len(), &hash).is_err());
     }
 
     #[cfg(windows)]

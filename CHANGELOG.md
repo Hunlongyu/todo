@@ -1,8 +1,22 @@
 # 更新日志
 
-各版本的 Windows x64 程序和 SHA-256 校验文件可在发布页下载。[GitHub Releases](https://github.com/Hunlongyu/todo/releases)
+各版本的下载和 SHA-256 校验文件见 [GitHub Releases](https://github.com/Hunlongyu/todo/releases)。
+
+### 下载最新版本
+
+| 操作系统 | 下载 |
+|---|---|
+| Windows | [![Windows x64 单文件 EXE](https://img.shields.io/badge/EXE-x64-2d7d9a?style=flat-square)](https://github.com/Hunlongyu/todo/releases/latest/download/todo.exe)<br>[![Windows x64 便携 ZIP](https://img.shields.io/badge/Portable%20ZIP-x64-2d7d9a?style=flat-square)](https://github.com/Hunlongyu/todo/releases/latest/download/todo-windows-x64-portable.zip)<br>[![Windows ARM64 单文件 EXE](https://img.shields.io/badge/EXE-ARM64-8056a3?style=flat-square)](https://github.com/Hunlongyu/todo/releases/latest/download/todo-arm64.exe)<br>[![Windows ARM64 便携 ZIP](https://img.shields.io/badge/Portable%20ZIP-ARM64-8056a3?style=flat-square)](https://github.com/Hunlongyu/todo/releases/latest/download/todo-windows-arm64-portable.zip) |
 
 ## Unreleased
+
+## v0.5.1 · 2026-12-02
+
+- 新增原生 Windows ARM64 版本。x64 和 ARM64 均提供免安装单文件 EXE 和便携 ZIP。可在 Windows「设置 → 系统 → 系统信息」的「系统类型」中查看处理器架构。
+- 便携 ZIP 自带 `.portable` 标记。完整解压到可写目录后运行 `todo.exe`，任务和设置会保存在同级 `data\` 文件夹。单文件版也可以在应用设置中切换便携模式，重启后生效。
+- 应用内更新会下载并校验与当前程序架构匹配的文件。在 ARM 电脑上使用 x64 版的用户，可退出后用 ARM64 程序替换原文件并保留原文件名。普通模式会继续读取原有任务，便携模式请保留原来的 `.portable` 和 `data\` 文件夹。
+
+[查看 v0.5.0 到 v0.5.1 的完整改动](https://github.com/Hunlongyu/todo/compare/v0.5.0...v0.5.1)
 
 ## v0.5.0 · 2026-12-02
 
