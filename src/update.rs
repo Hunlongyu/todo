@@ -12,7 +12,7 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use semver::Version;
 use serde::Deserialize;
 
-use crate::{model, update_http, update_install};
+use crate::{desktop, update_http, update_install};
 
 const MAX_EXE_BYTES: usize = 32 * 1024 * 1024;
 const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -97,7 +97,7 @@ impl Default for Updater {
     fn default() -> Self {
         // Respect an explicit opt-out saved by v0.2.0. Unit-test frames stay offline.
         let check_enabled = !cfg!(test)
-            && model::default_data_dir().ok().is_some_and(|dir| {
+            && desktop::data_directory().is_some_and(|dir| {
                 matches!(dir.join("automatic-updates.off").try_exists(), Ok(false))
             });
         Self {

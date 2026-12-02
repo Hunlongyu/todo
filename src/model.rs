@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 use std::env;
+use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -175,18 +176,60 @@ impl Data {
     }
 }
 
-pub fn default_data_dir() -> io::Result<PathBuf> {
-    if let Some(dir) = ["TODO_DATA_DIR", "QINGTODO_DATA_DIR"]
-        .into_iter()
-        .filter_map(env::var_os)
-        .find(|dir| !dir.is_empty())
-    {
-        return Ok(dir.into());
-    }
-    env::var_os("LOCALAPPDATA")
-        .filter(|dir| !dir.is_empty())
-        .map(|dir| PathBuf::from(dir).join("QingTodo"))
-        .ok_or_else(|| io::Error::new(ErrorKind::NotFound, "无法找到本机应用数据目录"))
+pub struct DataDirectory {
+    pub path: PathBuf,
+    pub portable: bool,
+}
+
+pub fn open_data_directory() -> io::Result<DataDirectory> {
+    data_dir_for(&env::current_exe()?, |name| env::var_os(name))
+}
+
+fn prepare_directory(path: &Path) -> io::Result<PathBuf> {
+    fs::create_dir_all(path)
+        .and_then(|()| path.canonicalize())
+        .map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("无法打开数据目录 {}：{error}", path.display()),
+            )
+        })
+}
+
+fn data_dir_for(
+    executable: &Path,
+    variable: impl Fn(&str) -> Option<OsString>,
+) -> io::Result<DataDirectory> {
+    let marker = executable.with_file_name(".portable");
+    let portable = match fs::metadata(&marker) {
+        Ok(metadata) => metadata.is_file(),
+        Err(error) if error.kind() == ErrorKind::NotFound => false,
+        Err(error) => {
+            return Err(io::Error::new(
+                error.kind(),
+                format!("无法检查便携模式标记 {}：{error}", marker.display()),
+            ));
+        }
+    };
+    let path = if portable {
+        executable.with_file_name("data")
+    } else {
+        ["TODO_DATA_DIR", "QINGTODO_DATA_DIR"]
+            .into_iter()
+            .filter_map(&variable)
+            .find(|dir| !dir.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                variable("LOCALAPPDATA")
+                    .filter(|dir| !dir.is_empty())
+                    .map(|dir| PathBuf::from(dir).join("QingTodo"))
+            })
+            .ok_or_else(|| io::Error::new(ErrorKind::NotFound, "无法找到本机应用数据目录"))?
+    };
+    Ok(DataDirectory {
+        path: prepare_directory(&path)?,
+        portable,
+    })
 }
 
 fn read_existing(path: &Path) -> io::Result<Option<Vec<u8>>> {
@@ -214,9 +257,13 @@ pub struct Store {
 }
 
 impl Store {
+    #[cfg(test)]
     pub fn open(dir: impl AsRef<Path>) -> io::Result<Self> {
-        fs::create_dir_all(dir.as_ref())?;
-        let path = dir.as_ref().canonicalize()?.join("tasks.json");
+        Self::load(&prepare_directory(dir.as_ref())?)
+    }
+
+    pub fn load(directory: &Path) -> io::Result<Self> {
+        let path = directory.join("tasks.json");
         let last_bytes = read_existing(&path)?;
         let data = match &last_bytes {
             Some(bytes) => Data::decode(bytes)?,
@@ -468,6 +515,87 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn portable_tasks_and_list_selection_travel_with_the_executable() -> io::Result<()> {
+        let scratch = Scratch::new();
+        let folder = scratch.0.join("便携 待办");
+        fs::create_dir(&folder)?;
+        let executable = folder.join("todo.exe");
+        let regular = scratch.0.join("custom");
+        let host = |name: &str| (name == "TODO_DATA_DIR").then(|| regular.clone().into_os_string());
+        Store::open(&regular)?.add_task("留在本机", INBOX_ID, false)?;
+
+        fs::write(folder.join(".portable"), [])?;
+        let portable = data_dir_for(&executable, host)?;
+        assert!(portable.portable);
+        assert_eq!(portable.path, folder.join("data").canonicalize()?);
+        let mut store = Store::load(&portable.path)?;
+        assert!(store.tasks().is_empty());
+        store.add_task("随身携带", INBOX_ID, true)?;
+        store.remember_list(&View::Important)?;
+        drop(store);
+
+        let moved = scratch.0.join("新位置");
+        fs::rename(&folder, &moved)?;
+        let executable = moved.join("todo.exe");
+        let reopened = Store::load(&data_dir_for(&executable, |_| None)?.path)?;
+        assert_eq!(reopened.tasks()[0].title, "随身携带");
+        assert_eq!(reopened.last_list(), &View::Important);
+        fs::remove_file(moved.join(".portable"))?;
+        let ordinary = data_dir_for(&executable, host)?;
+        assert!(!ordinary.portable);
+        let reopened = Store::load(&ordinary.path)?;
+        assert_eq!(reopened.tasks()[0].title, "留在本机");
+        Ok(())
+    }
+
+    #[test]
+    fn ordinary_launch_preserves_data_directory_precedence() -> io::Result<()> {
+        let scratch = Scratch::new();
+        let executable = scratch.0.join("todo.exe");
+        // Only a marker file enables portable mode.
+        fs::create_dir(scratch.0.join(".portable"))?;
+        let new = scratch.0.join("new");
+        let old = scratch.0.join("old");
+        let local = scratch.0.join("local");
+        let empty = Path::new("");
+        let resolve = |current: &Path, legacy: &Path, local: &Path| {
+            data_dir_for(&executable, |name| match name {
+                "TODO_DATA_DIR" => Some(current.into()),
+                "QINGTODO_DATA_DIR" => Some(legacy.into()),
+                "LOCALAPPDATA" => Some(local.into()),
+                _ => None,
+            })
+            .map(|directory| directory.path)
+        };
+        assert_eq!(resolve(&new, &old, &local)?, new.canonicalize()?);
+        assert_eq!(resolve(empty, &old, &local)?, old.canonicalize()?);
+        assert_eq!(
+            resolve(empty, empty, &local)?,
+            local.join("QingTodo").canonicalize()?
+        );
+        assert_eq!(
+            resolve(empty, empty, empty).unwrap_err().kind(),
+            ErrorKind::NotFound
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_blocked_portable_directory_reports_its_path() -> io::Result<()> {
+        let scratch = Scratch::new();
+        fs::write(scratch.0.join(".portable"), [])?;
+        let blocked = scratch.0.join("data");
+        fs::write(&blocked, b"keep")?;
+        let result = data_dir_for(&scratch.0.join("todo.exe"), |_| {
+            panic!("used host settings")
+        });
+        let error = result.err().expect("data is already a file");
+        assert!(error.to_string().contains(&*blocked.to_string_lossy()));
+        assert_eq!(fs::read(blocked)?, b"keep");
+        Ok(())
     }
 
     #[test]

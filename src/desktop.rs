@@ -11,16 +11,17 @@ pub(crate) struct DesktopPreferences {
 }
 
 struct Environment {
-    tray_preference: PathBuf,
+    directory: PathBuf,
     executable: PathBuf,
     start_hidden: bool,
 }
 
+const TRAY_PREFERENCE: &str = "minimize-to-tray";
 static ENV: OnceLock<Environment> = OnceLock::new();
 
 pub(crate) fn init(directory: &Path, start_hidden: bool) -> io::Result<()> {
     ENV.set(Environment {
-        tray_preference: directory.join("minimize-to-tray"),
+        directory: directory.to_path_buf(),
         executable: std::env::current_exe()?,
         start_hidden,
     })
@@ -32,6 +33,10 @@ fn environment() -> io::Result<&'static Environment> {
         .ok_or_else(|| io::Error::other("桌面设置尚未初始化"))
 }
 
+pub(crate) fn data_directory() -> Option<&'static Path> {
+    ENV.get().map(|env| env.directory.as_path())
+}
+
 #[cfg(test)]
 thread_local! {
     static TEST_PREFS: std::cell::Cell<DesktopPreferences> = std::cell::Cell::default();
@@ -40,7 +45,11 @@ thread_local! {
 #[cfg(windows)]
 pub(crate) fn attach_tray(hwnd: windows_sys::Win32::Foundation::HWND) {
     if let Some(env) = ENV.get() {
-        crate::tray::install(hwnd, env.start_hidden, env.tray_preference.is_file());
+        crate::tray::install(
+            hwnd,
+            env.start_hidden,
+            env.directory.join(TRAY_PREFERENCE).is_file(),
+        );
     }
 }
 
@@ -51,7 +60,7 @@ pub(crate) fn preferences() -> io::Result<DesktopPreferences> {
     }
     let env = environment()?;
     Ok(DesktopPreferences {
-        minimize_to_tray: env.tray_preference.try_exists()?,
+        minimize_to_tray: env.directory.join(TRAY_PREFERENCE).try_exists()?,
         autostart: startup::enabled(&env.executable)?,
     })
 }
@@ -65,7 +74,7 @@ pub(crate) fn set_minimize_to_tray(enabled: bool) -> io::Result<()> {
         });
         return Ok(());
     }
-    let path = &environment()?.tray_preference;
+    let path = environment()?.directory.join(TRAY_PREFERENCE);
     if enabled {
         fs::write(path, [])?;
     } else if let Err(error) = fs::remove_file(path)

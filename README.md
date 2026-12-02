@@ -19,4 +19,12 @@
 
 ## 数据目录
 
-任务数据默认保存在 `%LOCALAPPDATA%\QingTodo`，可通过设置环境变量 `TODO_DATA_DIR` 自定义存储路径。
+默认数据目录为 `%LOCALAPPDATA%\QingTodo`。普通模式下可用环境变量 `TODO_DATA_DIR` 指定目录，旧版变量 `QINGTODO_DATA_DIR` 也可使用，两者同时设置时优先使用前者。
+
+### 便携模式
+
+在 `todo.exe` 旁新建一个名为 `.portable` 的空文件，再启动程序。可以在程序所在目录打开 PowerShell，运行 `New-Item -ItemType File .portable`。
+
+有 `.portable` 时，程序会优先使用同级的 `data\` 目录，首次启动时自动创建。任务、列表、窗口位置和托盘偏好都保存在这里。退出后，复制整个程序文件夹即可换一台电脑继续使用。开机自启是当前 Windows 用户的设置。
+
+要带走已有任务和偏好，先退出原来的 todo，在首次便携启动前把原数据目录复制为 `todo.exe` 旁的 `data\` 文件夹。要切回普通模式，退出便携版、移除 `.portable` 后重新启动。

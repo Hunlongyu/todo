@@ -21,11 +21,12 @@ use std::io;
 
 fn run() -> Result<(), Box<dyn Error>> {
     let start_hidden = std::env::args_os().skip(1).any(|arg| arg == "--startup");
-    let Some(instance) = platform::single_instance(!start_hidden)? else {
+    let directory = model::open_data_directory()?;
+    let Some(instance) = platform::single_instance(&directory, !start_hidden)? else {
         return Ok(());
     };
-    let directory = model::default_data_dir()?;
-    let store = model::Store::open(&directory).map_err(|err| {
+    let directory = directory.path;
+    let store = model::Store::load(&directory).map_err(|err| {
         io::Error::other(format!(
             "无法读取本地任务。\n{}\n\n{err}",
             directory.display()
