@@ -1,7 +1,56 @@
-use cpui::{CursorIcon, Key};
+use cpui::{CursorIcon, Key, Rect, accesskit::Role};
 
 use super::*;
 use crate::model::Task;
+
+fn star_button(ui: &mut Ui<'_>, task: &Task) -> Response {
+    const ICON_SIZE: f32 = 19.0;
+    const ACTIVATE: [Key; 2] = [Key::Space, Key::Enter];
+
+    let action = if task.starred {
+        "取消重要"
+    } else {
+        "标为重要"
+    };
+    let theme = ui.theme();
+    let side = theme.control_height;
+    let mut star = ui
+        .canvas(side, side)
+        .rounded(theme.radius)
+        .keys(&ACTIVATE)
+        .aria_role(Role::Button)
+        .aria_label(format_args!("{action}：{}", task.title))
+        .aria_value(if task.starred { "重要" } else { "普通" })
+        .paint(|p| {
+            let color = match (task.starred, p.response().hovered()) {
+                (true, true) => Color::hex(0x435bc1),
+                (true, false) | (false, true) => Color::hex(0x6078d6),
+                (false, false) => theme.muted_foreground,
+            };
+            let inset = (side - ICON_SIZE) / 2.0;
+            let rect = Rect::new(inset, inset, ICON_SIZE, ICON_SIZE);
+            p.icon(Icon::Star, rect, color);
+            if task.starred {
+                // CPUI's star is outline-only. Fill its five arms from the optical center.
+                let (x, y) = (side / 2.0, side / 2.0 + 0.6);
+                for i in 0..5 {
+                    let (sin, cos) = (i as f32 * std::f32::consts::TAU / 5.0).sin_cos();
+                    p.line((x, y), (x + 4.2 * sin, y - 4.2 * cos), 3.6, color);
+                }
+            }
+        });
+    if star.hovered() {
+        ui.set_cursor(CursorIcon::Pointer);
+    }
+    let by_key = ACTIVATE
+        .into_iter()
+        .any(|key| ui.key_pressed_on(&star, key));
+    if star.clicked() || by_key {
+        star.mark_changed();
+    }
+    ui.tooltip(&star, action);
+    star
+}
 
 impl Screen {
     pub(super) fn tasks(&mut self, ui: &mut Ui<'_>, store: &Store, visible: &[&Task]) {
@@ -90,22 +139,7 @@ impl Screen {
                 if self.edit.as_ref().is_some_and(|edit| edit.id == task.id) {
                     self.title_editor(ui, task);
                 } else {
-                    let (_, label) = ui
-                        .column()
-                        .w_fill()
-                        .min_h(if show_source { 48 } else { 36 })
-                        .gap(2)
-                        .justify_center()
-                        .children_with_response(|ui| {
-                            ui.text(&task.title)
-                                .text_size(16)
-                                .when(task.completed, |text| text.muted())
-                                .truncate()
-                                .w_fill();
-                            if show_source {
-                                ui.text(list).muted().text_size(12).truncate().w_fill();
-                            }
-                        });
+                    let label = task_label(ui, task, show_source.then_some(list));
                     if label.hovered() {
                         ui.set_cursor(CursorIcon::Pointer);
                     }
@@ -120,26 +154,14 @@ impl Screen {
                     ui.context_menu(&label)
                         .children(|ui| self.task_menu(ui, task, search));
                 }
-                let star = if task.starred {
-                    "取消重要"
-                } else {
-                    "标为重要"
-                };
-                let label = format!("{star}：{}", task.title);
-                let mut selected = task.starred;
-                if ui
-                    .toggle(&mut selected, &label)
-                    .icon(Icon::Star)
-                    .icon_only()
-                    .tooltip(star)
-                    .aria_label(&label)
-                    .changed()
-                {
-                    self.actions.push(Action::Star(task.id, selected));
+                let star = star_button(ui, task);
+                if star.changed() {
+                    self.actions.push(Action::Star(task.id, !task.starred));
                 }
-                let more = icon_button(ui, Icon::More, &format!("更多操作：{}", task.title));
-                ui.dropdown_menu(&more)
-                    .children(|ui| self.task_menu(ui, task, search));
+                for target in [&toggler, &star] {
+                    ui.context_menu(target)
+                        .children(|ui| self.task_menu(ui, task, search));
+                }
             });
         ui.context_menu(&body)
             .children(|ui| self.task_menu(ui, task, search));
@@ -192,4 +214,24 @@ impl Screen {
                 .push(Action::Prompt(Prompt::DeleteTask(task.id)));
         }
     }
+}
+
+fn task_label(ui: &mut Ui<'_>, task: &Task, source: Option<&str>) -> Response {
+    let (_, label) = ui
+        .column()
+        .w_fill()
+        .min_h(if source.is_some() { 48 } else { 36 })
+        .justify_center()
+        .children_with_response(|ui| {
+            // Size the text to the space between the buttons, even for a single long word.
+            ui.grid_cols(1).overflow_hidden().gap(2).children(|ui| {
+                ui.text(&task.title)
+                    .text_size(16)
+                    .when(task.completed, |text| text.muted());
+                if let Some(list) = source {
+                    ui.text(list).muted().text_size(12);
+                }
+            });
+        });
+    label
 }

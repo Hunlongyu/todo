@@ -93,6 +93,23 @@ impl Screen {
         self.click_at(self.center(label));
     }
 
+    fn title_bounds(&self, title: &str) -> Rect {
+        self.context
+            .accessibility()
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::Label && node.value() == Some(title))
+            .and_then(|(_, node)| node.bounds())
+            .unwrap_or_else(|| panic!("Missing task title {title:?}"))
+    }
+
+    fn open_task_menu(&mut self, title: &str) {
+        let rect = self.title_bounds(title);
+        self.context.input.pointer = Some((rect.x0 as f32 + 5.0, rect.y0 as f32 + 5.0));
+        self.context.input.secondary = true;
+        self.frame();
+    }
+
     fn click_at(&mut self, point: Point) {
         self.context.input.pointer = Some((point.x as f32, point.y as f32));
         (self.context.input.pressed, self.context.input.down) = (true, true);
@@ -157,6 +174,66 @@ fn keyboard_adds_consecutive_tasks_and_row_actions_persist() {
         .unwrap();
     assert!(first.starred && first.completed);
     assert_eq!(first.list_id, crate::model::INBOX_ID);
+}
+
+#[test]
+fn starring_fills_only_the_icon_and_keeps_keyboard_activation() {
+    let mut screen = Screen::new(375.0, "star");
+    screen.click("添加任务");
+    screen.submit("整理笔记");
+    assert!(!screen.visible("更多操作：整理笔记"));
+    let center = screen.center("标为重要：整理笔记");
+    let pixel = |screen: &Screen, dx: usize| {
+        let image = screen.surface.snapshot();
+        image.pixels[center.y as usize * image.width as usize + center.x as usize + dx]
+    };
+    let surface = pixel(&screen, 12);
+    assert_eq!(pixel(&screen, 0), surface);
+    screen.context.input.pointer = Some((center.x as f32, center.y as f32));
+    screen.frame();
+    assert_eq!(pixel(&screen, 0), surface);
+    assert_eq!(pixel(&screen, 12), surface);
+    screen.click_at(center);
+    assert_eq!(screen.center("取消重要：整理笔记"), center);
+    assert_ne!(pixel(&screen, 0), surface);
+    assert_eq!(pixel(&screen, 12), surface);
+    screen.context.input.pointer = None;
+    screen.frame();
+    assert_ne!(pixel(&screen, 0), surface);
+    assert_eq!(pixel(&screen, 12), surface);
+    screen.key(Key::Space);
+    assert!(screen.visible("标为重要：整理笔记"));
+    assert_eq!(pixel(&screen, 0), surface);
+    screen.key(Key::Enter);
+    assert!(screen.visible("取消重要：整理笔记"));
+}
+
+#[test]
+fn long_task_titles_wrap_between_the_controls_and_reflow_on_resize() {
+    let mut screen = Screen::new(320.0, "wrap");
+    let titles = [
+        "整理本周会议记录和所有待办事项，发给参与讨论的同事确认",
+        "todosetup_20261203_x86_64_windows_portable_release.zip",
+    ];
+    screen.click("添加任务");
+    for title in titles {
+        screen.submit(title);
+    }
+    screen.submit("检查邮件");
+    let short = screen.title_bounds("检查邮件");
+    for title in titles {
+        let wrapped = screen.title_bounds(title);
+        let check = screen.bounds(&format!("完成：{title}"));
+        let star = screen.bounds(&format!("标为重要：{title}"));
+        assert!(wrapped.height() >= 2.0 * short.height());
+        assert!(check.x1 <= wrapped.x0 && wrapped.x1 <= star.x0 && star.x1 <= 320.0);
+        assert!(wrapped.y1 <= short.y0 || short.y1 <= wrapped.y0);
+    }
+    screen.surface = Offscreen::new(960.0, 680.0, 1.0).unwrap();
+    screen.frame();
+    for title in titles {
+        assert_eq!(screen.title_bounds(title).height(), short.height());
+    }
 }
 
 #[test]
@@ -427,7 +504,7 @@ fn navigating_away_from_a_task_title_editor_preserves_its_edit() {
     let mut screen = Screen::new(400.0, "drawer-edit-task");
     screen.click("添加任务");
     screen.submit("旧标题");
-    screen.click("更多操作：旧标题");
+    screen.open_task_menu("旧标题");
     screen.click("编辑标题");
     screen.key(Key::SelectAll);
     screen.context.input.text.push_str("新标题");
@@ -467,7 +544,7 @@ fn custom_list_menus_move_a_task_and_keep_its_identity() {
     screen.submit("读书");
     screen.click("添加任务");
     screen.submit("去图书馆");
-    screen.click("更多操作：去图书馆");
+    screen.open_task_menu("去图书馆");
     screen.click("移动到列表");
     screen.click("任务");
     let reopened = Store::open(&screen.directory).unwrap();
