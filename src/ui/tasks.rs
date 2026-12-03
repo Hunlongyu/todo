@@ -55,6 +55,7 @@ fn star_button(ui: &mut Ui<'_>, task: &Task) -> Response {
 impl Screen {
     pub(super) fn tasks(&mut self, ui: &mut Ui<'_>, store: &Store, visible: &[&Task]) {
         let searching = matches!(self.view, View::Search(_));
+        self.drag.begin_frame(ui);
         if visible.is_empty() {
             let message = match &self.view {
                 View::Important => "标为重要的任务会显示在这里。",
@@ -67,49 +68,68 @@ impl Screen {
             });
             return;
         }
-        let completed = visible.iter().filter(|task| task.completed).count();
-        ui.scroll().fill().gap(5).children(|ui| {
-            for task in visible.iter().filter(|task| !task.completed) {
-                ui.key(("task", task.id), |ui| {
-                    self.task(ui, task, store.list_name(task.list_id), searching)
-                });
-            }
-            if completed > 0 {
-                let name = format!("已完成（{completed}）");
-                let expanded = self.show_completed || searching;
-                let arrow = if expanded {
-                    Icon::ChevronDown
-                } else {
-                    Icon::ChevronRight
-                };
-                if searching {
-                    ui.text(&name).text_sm().muted();
-                } else if ui
-                    .button(&name)
-                    .icon(arrow)
-                    .ghost()
-                    .aria_label("已完成")
-                    .clicked()
-                {
-                    self.show_completed = !self.show_completed;
+        let (pending, completed) =
+            visible.split_at(visible.partition_point(|task| !task.completed));
+        let (_, viewport) = ui.column().fill().children_with_response(|ui| {
+            ui.scroll().fill().gap(5).children(|ui| {
+                self.task_rows(ui, store, pending, searching);
+                if !completed.is_empty() && self.completed_header(ui, completed.len(), searching) {
+                    self.task_rows(ui, store, completed, searching);
                 }
-                if expanded {
-                    for task in visible.iter().filter(|task| task.completed) {
-                        ui.key(("task", task.id), |ui| {
-                            self.task(ui, task, store.list_name(task.list_id), searching)
-                        });
-                    }
-                }
-            }
+            });
         });
+        if let Some(action) = self.drag.finish_frame(ui, viewport.rect()) {
+            self.actions.push(action);
+        }
+    }
+
+    fn task_rows(&mut self, ui: &mut Ui<'_>, store: &Store, tasks: &[&Task], searching: bool) {
+        for task in tasks {
+            ui.key(("task", task.id), |ui| {
+                self.task(ui, task, store.list_name(task.list_id), searching)
+            });
+        }
+    }
+
+    fn completed_header(&mut self, ui: &mut Ui<'_>, count: usize, searching: bool) -> bool {
+        let name = format!("已完成（{count}）");
+        if searching {
+            ui.text(&name).text_sm().muted();
+            return true;
+        }
+        let arrow = if self.show_completed {
+            Icon::ChevronDown
+        } else {
+            Icon::ChevronRight
+        };
+        if ui
+            .button(&name)
+            .icon(arrow)
+            .ghost()
+            .aria_label("已完成")
+            .clicked()
+        {
+            self.show_completed = !self.show_completed;
+        }
+        self.show_completed
     }
 
     fn task(&mut self, ui: &mut Ui<'_>, task: &Task, list: &str, search: bool) {
         let theme = ui.theme();
         let show_source = !matches!(self.view, View::List(_));
-        let located = self.highlighted == Some(task.id);
-        let edge = if located { theme.accent } else { theme.border };
-        let (_, body) = ui
+        let dragging = self.drag.selected(task.id);
+        let editing = self.edit.as_ref().is_some_and(|edit| edit.id == task.id);
+        let edge = if dragging || self.highlighted == Some(task.id) {
+            theme.accent
+        } else {
+            theme.border
+        };
+        let background = if dragging {
+            theme.surface.mix(theme.accent, 0.09)
+        } else {
+            theme.surface
+        };
+        let ((toggler, label, star), body) = ui
             .row()
             .w_fill()
             .min_h(if show_source { 60 } else { 48 })
@@ -117,7 +137,7 @@ impl Screen {
             .py(5)
             .gap(3)
             .items_center()
-            .bg(theme.surface)
+            .bg(background)
             .border(1, edge)
             .rounded(6)
             .children_with_response(|ui| {
@@ -128,7 +148,7 @@ impl Screen {
                     Icon::Circle
                 };
                 let toggler = icon_button(ui, icon, &format!("{status}：{}", task.title));
-                if toggler.clicked() {
+                if toggler.clicked() && self.drag.allows_click() {
                     self.actions
                         .push(Action::Complete(task.id, !task.completed));
                 }
@@ -136,14 +156,15 @@ impl Screen {
                     ui.focus(&toggler);
                     self.locate = None;
                 }
-                if self.edit.as_ref().is_some_and(|edit| edit.id == task.id) {
+                let label = if editing {
                     self.title_editor(ui, task);
+                    None
                 } else {
                     let label = task_label(ui, task, show_source.then_some(list));
                     if label.hovered() {
                         ui.set_cursor(CursorIcon::Pointer);
                     }
-                    if label.clicked() {
+                    if label.clicked() && self.drag.allows_click() {
                         let action = if search {
                             Action::Locate(task.id, task.list_id, task.completed)
                         } else {
@@ -151,20 +172,22 @@ impl Screen {
                         };
                         self.actions.push(action);
                     }
-                    ui.context_menu(&label)
-                        .children(|ui| self.task_menu(ui, task, search));
-                }
+                    Some(label)
+                };
                 let star = star_button(ui, task);
-                if star.changed() {
+                if star.changed() && self.drag.allows_click() {
                     self.actions.push(Action::Star(task.id, !task.starred));
                 }
-                for target in [&toggler, &star] {
-                    ui.context_menu(target)
-                        .children(|ui| self.task_menu(ui, task, search));
-                }
+                (toggler, label, star)
             });
-        ui.context_menu(&body)
-            .children(|ui| self.task_menu(ui, task, search));
+        let draggable = !editing && !toggler.pressed() && !star.pressed();
+        self.drag.row(ui, task, &body, toggler, draggable);
+        if !self.drag.moving() {
+            for target in [&body, &toggler, &star].into_iter().chain(label.as_ref()) {
+                ui.context_menu(target)
+                    .children(|ui| self.task_menu(ui, task, search));
+            }
+        }
     }
 
     fn title_editor(&mut self, ui: &mut Ui<'_>, task: &Task) {

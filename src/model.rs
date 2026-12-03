@@ -23,6 +23,12 @@ pub struct Task {
     pub starred: bool,
 }
 
+impl Task {
+    pub fn sort_key(&self) -> (bool, bool) {
+        (self.completed, !self.starred)
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TaskList {
@@ -364,19 +370,59 @@ impl Store {
             .map_or("", |list| list.name.as_str())
     }
 
-    pub fn visible(&self, view: &View) -> Vec<&Task> {
+    fn matching<'a>(&'a self, view: &View) -> impl Iterator<Item = (usize, &'a Task)> {
         let query = match view {
             View::Search(query) => query.trim().to_lowercase(),
             _ => String::new(),
         };
         self.tasks()
             .iter()
-            .filter(|task| match view {
+            .enumerate()
+            .filter(move |(_, task)| match view {
                 View::Important => task.starred,
                 View::List(id) => task.list_id == *id,
                 View::Search(_) => task.title.to_lowercase().contains(&query),
             })
-            .collect()
+    }
+
+    pub fn visible(&self, view: &View) -> Vec<&Task> {
+        let mut tasks: Vec<_> = self.matching(view).map(|(_, task)| task).collect();
+        // Keep the saved order within each group, including when a star is removed.
+        tasks.sort_by_key(|task| task.sort_key());
+        tasks
+    }
+
+    /// Move a task to the target's slot without shifting hidden rows in filtered views.
+    pub fn reorder_task(&mut self, view: &View, id: u64, target: u64) -> io::Result<()> {
+        let invalid = || io::Error::new(ErrorKind::InvalidInput, "只能在同一组任务中调整顺序");
+        let group = self
+            .tasks()
+            .iter()
+            .find(|t| t.id == id)
+            .ok_or_else(invalid)?
+            .sort_key();
+        let slots: Vec<_> = self
+            .matching(view)
+            .filter_map(|(i, t)| (t.sort_key() == group).then_some(i))
+            .collect();
+        let position = |task| {
+            slots
+                .iter()
+                .position(|&i| self.tasks()[i].id == task)
+                .ok_or_else(invalid)
+        };
+        let (mut from, to) = (position(id)?, position(target)?);
+        if from == to {
+            return Ok(());
+        }
+        self.edit(|data| {
+            while from != to {
+                let next = if from < to { from + 1 } else { from - 1 };
+                data.tasks.swap(slots[from], slots[next]);
+                from = next;
+            }
+            Ok(())
+        })
     }
 
     // Publish an edit to the UI only after the new file is safely in place.
@@ -743,6 +789,65 @@ mod tests {
         assert!(store.delete_list(INBOX_ID).is_err());
         store.delete_task(id).unwrap();
         assert!(Store::open(&scratch.0).unwrap().tasks().is_empty());
+    }
+
+    #[test]
+    fn stars_sort_first_within_each_section_without_changing_saved_order() -> io::Result<()> {
+        let scratch = Scratch::new();
+        let mut store = Store::open(&scratch.0)?;
+        let a = store.add_task("任务一", INBOX_ID, false)?;
+        let b = store.add_task("任务二", INBOX_ID, false)?;
+        let c = store.add_task("任务三", INBOX_ID, true)?;
+        let d = store.add_task("任务四", INBOX_ID, true)?;
+        let order = |store: &Store, view: View| {
+            store
+                .visible(&view)
+                .iter()
+                .map(|t| t.id)
+                .collect::<Vec<_>>()
+        };
+        let list = View::List(INBOX_ID);
+        assert_eq!(order(&store, list.clone()), [c, d, a, b]);
+        store.set_completed(a, true)?;
+        store.set_completed(c, true)?;
+        assert_eq!(order(&store, list.clone()), [d, b, c, a]);
+        assert_eq!(order(&store, View::Search("任务".into())), [d, b, c, a]);
+        assert_eq!(order(&store, View::Important), [d, c]);
+        store.set_starred(d, false)?;
+        assert_eq!(order(&store, list), [b, d, c, a]);
+        assert_eq!(
+            store.tasks().iter().map(|t| t.id).collect::<Vec<_>>(),
+            [a, b, c, d]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn reorder_changes_only_visible_siblings_and_persists() -> io::Result<()> {
+        let scratch = Scratch::new();
+        let mut store = Store::open(&scratch.0)?;
+        let other = store.add_list("工作")?;
+        let a = store.add_task("预订车票", INBOX_ID, false)?;
+        let hidden = store.add_task("取快递", INBOX_ID, false)?;
+        let b = store.add_task("预订酒店", other, false)?;
+        let star = store.add_task("预订航班", INBOX_ID, true)?;
+        let done = store.add_task("预订晚餐", other, false)?;
+        store.set_completed(done, true)?;
+        let c = store.add_task("预订门票", INBOX_ID, false)?;
+        let search = View::Search("预订".into());
+        let before = store.tasks().to_vec();
+        assert!(store.reorder_task(&search, a, hidden).is_err());
+        assert!(store.reorder_task(&search, a, star).is_err());
+        assert!(store.reorder_task(&search, a, done).is_err());
+        assert!(store.reorder_task(&View::List(INBOX_ID), a, b).is_err());
+        assert_eq!(store.tasks(), before);
+        store.reorder_task(&search, a, c)?;
+        let mut reopened = Store::open(&scratch.0)?;
+        let ids: Vec<_> = reopened.tasks().iter().map(|task| task.id).collect();
+        assert_eq!(ids, [b, hidden, c, star, done, a]);
+        reopened.reorder_task(&search, a, b)?;
+        assert_eq!(reopened.tasks(), before);
+        Ok(())
     }
 
     #[test]

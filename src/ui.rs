@@ -7,6 +7,7 @@ use crate::{platform, restart::Restart};
 use serde::{Deserialize, Serialize};
 
 mod dialogs;
+mod reorder;
 mod settings;
 mod tasks;
 mod updates;
@@ -91,6 +92,8 @@ struct Screen {
     focus_search: bool,
     draft: String,
     edit: Option<TitleEdit>,
+    #[serde(skip)]
+    drag: reorder::TaskDrag,
     show_completed: bool,
     #[serde(skip)]
     locate: Option<u64>,
@@ -115,6 +118,7 @@ impl Default for Screen {
             focus_search: false,
             draft: String::new(),
             edit: None,
+            drag: Default::default(),
             show_completed: false,
             locate: None,
             highlighted: None,
@@ -145,6 +149,7 @@ enum Action {
     SaveEdit(u64),
     Complete(u64, bool),
     Star(u64, bool),
+    Reorder(u64, u64),
     Prompt(Prompt),
     Confirm,
     OpenSettings,
@@ -635,6 +640,11 @@ impl Screen {
             Action::Star(id, value) => {
                 self.finish_edit(store)?;
                 store.set_starred(id, value)?;
+            }
+            Action::Reorder(id, target) => {
+                self.finish_edit(store)?;
+                store.reorder_task(&self.view, id, target)?;
+                self.locate = Some(id);
             }
             Action::Prompt(prompt) => {
                 self.finish_edit(store)?;

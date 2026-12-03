@@ -111,12 +111,32 @@ impl Screen {
     }
 
     fn click_at(&mut self, point: Point) {
+        self.press_at(point);
+        self.release_at(point);
+    }
+
+    fn press_at(&mut self, point: Point) {
         self.context.input.pointer = Some((point.x as f32, point.y as f32));
         (self.context.input.pressed, self.context.input.down) = (true, true);
-        self.frame();
+        self.tick();
+    }
+
+    fn release_at(&mut self, point: Point) {
+        self.context.input.pointer = Some((point.x as f32, point.y as f32));
         (self.context.input.released, self.context.input.down) = (true, false);
         self.frame();
         self.frame();
+    }
+
+    fn title_point(&self, title: &str) -> Point {
+        let r = self.title_bounds(title);
+        Point::new(r.x0 + 8.0, (r.y0 + r.y1) / 2.0)
+    }
+
+    fn hold_task(&mut self, title: &str) {
+        self.press_at(self.title_point(title));
+        *self.context.input.time.as_mut().unwrap() += Duration::from_millis(350);
+        self.tick();
     }
 
     fn key(&mut self, key: Key) {
@@ -206,6 +226,132 @@ fn starring_fills_only_the_icon_and_keeps_keyboard_activation() {
     assert_eq!(pixel(&screen, 0), surface);
     screen.key(Key::Enter);
     assert!(screen.visible("取消重要：整理笔记"));
+}
+
+#[test]
+fn long_press_reorders_only_on_drop_and_preserves_wrapped_rows_after_restart() {
+    let mut screen = Screen::new(320.0, "drag");
+    let long = "核对本周的全部会议记录，整理好之后再发给参与讨论的同事确认";
+    screen.click("添加任务");
+    for task in ["看书", long, "散步"] {
+        screen.submit(task);
+    }
+    let last = screen.title_point("散步");
+    screen.hold_task("看书");
+    screen.context.input.pointer = Some((last.x as f32, last.y as f32 + 5.0));
+    screen.frame();
+    assert_eq!(
+        Store::open(&screen.directory).unwrap().tasks()[0].title,
+        "看书"
+    );
+    screen.release_at(last);
+    assert!(!screen.visible("任务标题"));
+    assert!(screen.title_bounds("散步").y1 < screen.title_bounds("看书").y0);
+    screen.reopen();
+    assert!(screen.title_bounds(long).y1 < screen.title_bounds("散步").y0);
+    assert!(screen.title_bounds("散步").y1 < screen.title_bounds("看书").y0);
+    screen.hold_task("看书");
+    screen.release_at(screen.title_point(long));
+    assert!(screen.title_bounds("看书").y1 < screen.title_bounds(long).y0);
+}
+
+#[test]
+fn starred_tasks_stay_above_normal_tasks_and_can_be_dragged_in_important() {
+    let mut screen = Screen::new(960.0, "drag-stars");
+    screen.click("添加任务");
+    for title in ["看书", "购物", "散步"] {
+        screen.submit(title);
+    }
+    screen.click("标为重要：购物");
+    screen.click("标为重要：散步");
+    assert!(screen.title_point("散步").y < screen.title_point("看书").y);
+    screen.hold_task("看书");
+    screen.release_at(screen.title_point("购物"));
+    assert!(screen.title_point("散步").y < screen.title_point("看书").y);
+    screen.click("重要");
+    let top = screen.title_point("购物");
+    screen.hold_task("散步");
+    screen.release_at(top);
+    screen.click("任务");
+    assert!(screen.title_point("散步").y < screen.title_point("购物").y);
+    screen.click("取消重要：散步");
+    assert!(screen.title_point("购物").y < screen.title_point("看书").y);
+    assert!(screen.title_point("看书").y < screen.title_point("散步").y);
+}
+
+#[test]
+fn quick_click_edits_but_cancelled_or_outside_drags_do_not_edit_or_move() {
+    let mut screen = Screen::new(400.0, "cancel-drag");
+    screen.click("添加任务");
+    screen.submit("看书");
+    screen.submit("购物");
+    let first = screen.title_point("看书");
+    let second = screen.title_point("购物");
+    screen.press_at(first);
+    screen.release_at(second);
+    screen.hold_task("看书");
+    screen.key(Key::Escape);
+    screen.release_at(first);
+    assert!(!screen.visible("任务标题"));
+    screen.hold_task("看书");
+    screen.release_at(screen.center("添加任务"));
+    assert!(screen.title_point("看书").y < screen.title_point("购物").y);
+    screen.click_at(first);
+    assert!(screen.visible("任务标题"));
+}
+
+#[test]
+fn touch_hold_can_reorder_completed_tasks_without_opening_the_menu() {
+    let mut screen = Screen::new(375.0, "drag-touch");
+    screen.click("添加任务");
+    screen.submit("看书");
+    screen.submit("购物");
+    screen.click("完成：看书");
+    screen.click("完成：购物");
+    screen.click("已完成");
+    let first = screen.title_point("看书");
+    let second = screen.title_point("购物");
+    screen.context.input.touch = true;
+    screen.press_at(second);
+    // CPUI cancels the tap both when the long press fires and when the finger lifts.
+    screen.context.input.secondary = true;
+    screen.context.input.cancel = true;
+    screen.tick();
+    assert!(!screen.visible("编辑标题"));
+    screen.context.input.cancel = true;
+    screen.release_at(first);
+    assert!(screen.title_point("购物").y < screen.title_point("看书").y);
+    assert!(screen.visible("恢复：购物"));
+}
+
+#[test]
+fn dragging_to_an_edge_scrolls_but_a_stationary_hold_does_not() {
+    let mut screen = Screen::new(375.0, "drag-scroll");
+    screen.surface = Offscreen::new(375.0, 320.0, 1.0).unwrap();
+    screen.frame();
+    screen.click("添加任务");
+    for i in 1..=9 {
+        screen.submit(&format!("第{i}项"));
+    }
+    let bottom = Point::new(100.0, screen.bounds("添加任务").y0 - 14.0);
+    let top = Point::new(100.0, screen.bounds("打开导航").y1 + 12.0);
+    let first = screen.title_point("第1项");
+    let edge = Point::new(100.0, bottom.y - 10.0);
+    screen.press_at(edge);
+    screen.frame();
+    screen.release_at(edge);
+    assert_eq!(screen.title_point("第1项"), first);
+    for (destination, index) in [(bottom, 8), (top, 0)] {
+        screen.hold_task("第1项");
+        screen.context.input.pointer = Some((destination.x as f32, destination.y as f32));
+        for _ in 0..10 {
+            *screen.context.input.time.as_mut().unwrap() += Duration::from_millis(180);
+            screen.tick();
+        }
+        screen.release_at(destination);
+        let store = Store::open(&screen.directory).unwrap();
+        assert_eq!(store.tasks()[index].title, "第1项");
+    }
 }
 
 #[test]
