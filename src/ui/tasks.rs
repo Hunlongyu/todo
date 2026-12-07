@@ -248,8 +248,9 @@ fn task_label(ui: &mut Ui<'_>, task: &Task, source: Option<&str>) -> Response {
         .children_with_response(|ui| {
             // Size the text to the space between the buttons, even for a single long word.
             ui.grid_cols(1).overflow_hidden().gap(2).children(|ui| {
+                // At 100% Windows scaling, YaHei's 16 px hinting flattens the top of 制.
                 ui.text(&task.title)
-                    .text_size(16)
+                    .text_size(17)
                     .when(task.completed, |text| text.muted());
                 if let Some(list) = source {
                     ui.text(list).muted().text_size(12);
